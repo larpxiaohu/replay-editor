@@ -1,0 +1,24 @@
+{
+  "name": "replay-editor-export-tools",
+  "version": "1.0.0",
+  "builtin-baseline": "9e593bb18ea69cc5095e012465dcd675a822ed0d",
+  "dependencies": [
+    {
+      "name": "ffmpeg",
+      "default-features": false,
+      "features": [
+        "ffmpeg",
+        "swresample",
+        "swscale",
+        "zlib",
+        "gpl",
+        "x264",
+        "x265",
+        "svt-av1",
+        "nvcodec",
+        "amf",
+        "qsv"
+      ]
+    }
+  ]
+}

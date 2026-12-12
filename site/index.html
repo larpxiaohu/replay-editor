@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Installation, shortcuts and workflow for the Replay Editor mod for VIctory/Xiaohu.">
+  <title>Replay Editor · VIctory / Xiaohu</title>
+  <link rel="stylesheet" href="guide.css">
+</head>
+<body>
+  <a class="skip" href="#content">Skip to guide</a>
+  <header>
+    <p class="brand">VIctory / Xiaohu</p>
+    <nav aria-label="Guide sections">
+      <a href="#features">Features</a><a href="#install">Install</a>
+      <a href="#hotkeys">Hotkeys</a><a href="#faq">FAQ</a>
+    </nav>
+  </header>
+  <main id="content">
+    <h1>Replay Editor</h1>
+    <p class="intro">A local single-player replay editor for VIctory / Xiaohu.</p>
+    <p class="status">The editor components have standalone tests. Recording, playback and export in an installed game session still await end-to-end verification.</p>
+    <section id="features" aria-labelledby="features-title">
+      <h2 id="features-title">Features</h2>
+      <div class="features">
+        <article><h3>Record a take</h3><p>The snapshot recorder requires a confirmed local single-player session. It samples at up to 30 Hz and retains up to 60 seconds in a 64 MiB pool. Large snapshots shorten that history. The manual file sink aborts a take if its payload exceeds 96 MiB.</p></article>
+        <article><h3>Play the recorded shot</h3><p>Picture playback preserves the capture viewpoint. The BC1 capture prototype samples at up to eight frames per second and skips busy frames. A full minute at 1080p uses about 475 MiB for compressed pictures alone, separate from the snapshot pool. Playback can seek and hold a supplied picture. Saving all tracks together, reopening the clip and displaying it still need verification in an installed session.</p></article>
+        <article><h3>Edit the sequence</h3><p>Project components support favourites, clip splits, saved camera markers and dolly paths. The compositor can draw timed titles, captions, fades and cross-dissolves. Colour grades have adjustable strength. The export mixer can place local music against captured game audio with fades and ducking. The installed editing workflow still needs integration and testing.</p></article>
+        <article><h3>Export a movie</h3><p>The exporter streams packed frames to FFmpeg through a bounded stdin pipe. It can mux a prepared timeline WAV into a movie or save it beside a PNG sequence. Standalone tests verified FFV1 frame contents, H.264 with audio and PNG with a WAV sidecar. Live export needs playback to acknowledge each rendered frame and the host to signal graphics submission.</p></article>
+      </div>
+    </section>
+    <section id="install" aria-labelledby="install-title">
+      <h2 id="install-title">Install the mod</h2>
+      <ol>
+        <li>Use a VIctory/Xiaohu build with the mod host API and a compatible <code>ReplayEditor.dll</code>.</li>
+        <li>Close the host. Place the DLL in the <code>mods</code> folder beside the host executable. Create the folder if needed.</li>
+        <li>In PowerShell, set <code>$env:XIAOHU_MOD_HOST_API = '1'</code>. Launch the host from that same shell and start a local single-player session.</li>
+        <li>For export, place <code>ffmpeg.exe</code> and its companion DLLs under <code>ReplayEditor/ffmpeg/</code> beside the editor DLL.</li>
+      </ol>
+    </section>
+    <section id="hotkeys" aria-labelledby="hotkeys-title">
+      <h2 id="hotkeys-title">Default hotkeys</h2>
+      <p>F2, F4, Shift+F4 and F11 are global bindings. The remaining commands require the editor to be open.</p>
+      <table><thead><tr><th scope="col">Shortcut</th><th scope="col">Action</th></tr></thead><tbody>
+        <tr><th scope="row"><kbd>F4</kbd></th><td>Start a manual recording. Press again to finish and save.</td></tr>
+        <tr><th scope="row"><kbd>Shift</kbd> + <kbd>F4</kbd></th><td>Save the recent replay buffer.</td></tr>
+        <tr><th scope="row"><kbd>F11</kbd></th><td>Toggle the live free camera when available.</td></tr>
+        <tr><th scope="row"><kbd>Ctrl</kbd> + <kbd>E</kbd></th><td>Request export of the active project, falling back to the active clip.</td></tr>
+        <tr><th scope='row'><kbd>F2</kbd></th><td>Toggle the editor.</td></tr>
+        <tr><th scope='row'><kbd>F1</kbd></th><td>Toggle editor help.</td></tr>
+        <tr><th scope='row'><kbd>K</kbd></th><td>Play or pause the timeline.</td></tr>
+        <tr><th scope='row'><kbd>, / .</kbd></th><td>Step backward or forward one frame.</td></tr>
+        <tr><th scope='row'><kbd>[ / ]</kbd></th><td>Decrease or increase playback speed.</td></tr>
+        <tr><th scope='row'><kbd>H</kbd></th><td>Hide the interface.</td></tr>
+        <tr><th scope='row'><kbd>F7</kbd></th><td>Stop playback.</td></tr>
+      </tbody></table>
+    </section>
+    <section id="faq" aria-labelledby="faq-title">
+      <h2 id="faq-title"><abbr title="Frequently asked questions">FAQ</abbr></h2>
+      <details><summary>Why didn’t the host load the mod?</summary><p>Check the host’s loaded-mod summary for <code>ReplayEditor.dll</code>. Confirm that the DLL is directly inside a scanned <code>mods</code> folder. The loader deduplicates by filename, so check for older copies. The <code>XIAOHU_NO_MODS=1</code> setting disables mod loading.</p></details>
+      <details><summary>Can I change the viewpoint after recording?</summary><p>F11 moves the live camera. Rendering a saved moment from another angle requires historical actors, vehicles and world state to be restored together. Scene replay is still in development.</p></details>
+      <details><summary>Can I record an online session?</summary><p>Recording is restricted to local single-player sessions.</p></details>
+      <details><summary>How do I share a clip as a video?</summary><p>Video export needs a source of rendered pictures. The standalone exporter can encode supplied frames with optional audio. In-game export still needs integration.</p></details>
+      <details><summary>Which export formats are planned?</summary><p>The FFmpeg pipeline targets H.264, H.265 and AV1 with hardware acceleration where supported. Other targets include ProRes, DNxHR, FFV1 and PNG sequences. Encoder availability depends on the FFmpeg build and graphics hardware.</p></details>
+    </section>
+  </main>
+</body>
+</html>

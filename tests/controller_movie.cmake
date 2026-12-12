@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: GPL-3.0-only
+string(RANDOM LENGTH 12 suffix)
+set(root "${CMAKE_CURRENT_BINARY_DIR}/controller-${suffix}")
+file(MAKE_DIRECTORY "${root}")
+execute_process(COMMAND "${ffmpeg}" -v error -f lavfi -i sine=duration=1 "${root}/tone.wav" COMMAND_ERROR_IS_FATAL ANY)
+if(hdr)
+    execute_process(COMMAND "${fixture}" "${ffmpeg}" "${root}/movie.mp4" "${root}/tone.wav" --hdr COMMAND_ERROR_IS_FATAL ANY)
+    file(GLOB movies "${root}/Project-3-*-hdr10-hevc.mp4")
+    list(LENGTH movies count)
+    if(NOT count EQUAL 1)
+        message(FATAL_ERROR "Expected one published HDR10 project movie")
+    endif()
+    execute_process(COMMAND "${ffprobe}" -v error -select_streams v:0 -show_entries stream=pix_fmt,color_transfer,color_primaries
+        -of default=noprint_wrappers=1 "${movies}" OUTPUT_VARIABLE metadata COMMAND_ERROR_IS_FATAL ANY)
+    if(NOT metadata MATCHES "pix_fmt=yuv420p10le" OR NOT metadata MATCHES "color_transfer=smpte2084" OR
+            NOT metadata MATCHES "color_primaries=bt2020")
+        message(FATAL_ERROR "Unexpected HDR10 stream metadata: ${metadata}")
+    endif()
+    file(REMOVE_RECURSE "${root}")
+    return()
+endif()
+execute_process(COMMAND "${fixture}" "${ffmpeg}" "${root}/movie.mkv" "${root}/tone.wav" COMMAND_ERROR_IS_FATAL ANY)
+file(GLOB movies "${root}/Project-3-*.mkv")
+list(LENGTH movies count)
+if(NOT count EQUAL 1)
+    message(FATAL_ERROR "Expected one published project movie")
+endif()
+execute_process(COMMAND "${ffmpeg}" -v error -i "${movies}" -map 0:v:0 -f rawvideo -pix_fmt rgb24
+    "${root}/pixels" -map 0:a:0 -f s16le "${root}/pcm" COMMAND_ERROR_IS_FATAL ANY)
+# Two solid 640x480 RGB24 frames: the white transition, then the magenta scene.
+file(SHA256 "${root}/pixels" video_hash)
+# Two 60 Hz frames of muted 48 kHz stereo signed 16-bit PCM.
+file(SHA256 "${root}/pcm" audio_hash)
+if(NOT video_hash STREQUAL "1e2df6be721041dc039b3bf6c2491f007b5fb83946789a0eb107f84bd167f90e" OR NOT audio_hash STREQUAL "56a43ef88ddfcd0f56f7dd973312c0e73d62f59655c01d7b4e59aaa3be8b3fb6")
+    message(FATAL_ERROR "Decoded movie differs from the expected composition or project mix: ${video_hash}, ${audio_hash}")
+endif()
+file(REMOVE_RECURSE "${root}")

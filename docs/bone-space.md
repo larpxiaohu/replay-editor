@@ -1,0 +1,20 @@
+# Mapped fallback bones in the replay recorder
+
+For the ped reader at c430e4a, the second QTS bank is an accumulated skeleton pose relative to the cache placement. Its parent chain already includes the special root record. Applying every parent again would move articulated bones twice. A separate, optional owner transform takes the cache frame to world space. The cache root can carry an offset, so equating it with the ped origin loses information.
+
+## Evidence from the title image
+
+RVAs below refer to the offline PE with SHA-256 baa00534db1a9af4383de53d038dee3986809e3a72c7e2642b565dd57502129b.
+
+* At 0x282e3c8 the fallback resolves the pose and tail-calls 0x4ec0a70. With M mapped entries, signed remap j selects the second-bank record at data + 48*(M+1+j). Index -1 selects the root at data + 48*M. A remap of -1 for an ordinary bone takes the evaluation path at 0x4da5ae0.
+* The writer at 0x4da4e20 reads the first-bank entry at data + 48*j and an additional relative transform from 0x4da50b0. At 0x4da4ed3 it reads a second index table immediately after the remap table, resolves the ancestor through the remap, and reads that ancestor's second-bank pose. The no-ancestor branch at 0x4da50a3 uses slot -1 of this bank, the special root. The scaled/rotated offsets and quaternion products at 0x4da4f04–0x4da5075 accumulate the relative transforms. Three 16-byte stores at 0x4da5080, 0x4da5086 and 0x4da508c replace the child's second-bank rotation, translation and scale. This establishes both provenance and a reason a direct edit of the accumulated bank can disappear on evaluation.
+* The matrix accessor at 0x4ec0ae9–0x4ec0ba1 expands XYZW, scales each basis row by its corresponding signed scale component, and copies translation into row 3. Four SIMD rows occupy 64 bytes. The recorder keeps XYZ from each row. For a positive 90-degree Z rotation its first basis row points along positive Y.
+* The consumer at 0x4ec07f4 obtains precisely this matrix. When pose + 8 points to a placement, it normalizes the three basis rows by the first row's length and multiplies by the owner basis. At 0x4ec0831–0x4ec0852 the owner basis W lanes yield an XY scale of 1 + row1.w and a Z scale of 1 + row2.w. At 0x4ec08bd and 0x4ec093d–0x4ec0947 it applies these scales to the cache translation, takes the weighted sum of owner rows and adds owner translation. At 0x4ec0974–0x4ec09a9 it repacks X/Y into 32-unit sectors, adding their signed sector deltas to the owner's. With a null placement, 0x4ec09f8 instead packs the cache origin directly as world coordinates.
+
+## Conversion and playback limits
+
+The header operates on finite input with unit quaternions. accumulate and relative_to convert between an effective parent-relative QTS and the accumulated QTS under componentwise scale composition. A zero parent scale makes inversion ambiguous. The effective relative QTS can include the extra transform from 0x4da50b0. Replacing the first bank with that value would apply that contribution twice. The second bank is a derived cache, and its affine rows alone do not uniquely preserve signed scale and quaternion. Capture raw QTS when a reversible conversion is needed.
+
+world_origin yields the unpacked XYZ in ordinary representable sector ranges given the actual owner placement. Use its decoded sector origin, raw basis XYZ and both W offsets. For a null owner use the cache origin directly. The ped root recorded in ETRK alone cannot establish that this placement is identical or recover missing W lanes. Capture owner placement, frame phase, rig identity and root QTS alongside the bone channel before enabling live replay.
+
+The standalone test checks a noncommuting pair of rotations, signed unequal scales, accumulation, inverse conversion, a singular parent and a rotated world placement with independent XY/Z scale. Build tests/bone_space_test.cpp with C++17 and include/ on the include path. This is a mathematical fixture. Active animation source selection, render-thread synchronization, clone ownership and a persistent replay setter remain unverified.

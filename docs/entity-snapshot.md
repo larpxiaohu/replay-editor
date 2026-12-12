@@ -1,0 +1,23 @@
+# Coherent entity capture for one simulation tick
+
+## Producer boundary
+
+The required interval starts after the title joins the last writers of each selected pool, transform, animation cache and attachment list, and ends before any writer or allocator may mutate or reclaim that graph. No common join or immutable published world version has been verified for this title build. Leave the capability unavailable until the host can establish one. A swapchain Present, submitted callback, GPU fence, or paused game timer provides no CPU heap ownership guarantee.
+
+The ped reader follows a pool handle to a ped and optional bone data. The vehicle reader follows the current ped to a vehicle. These chains share lifetimes. The texture sweep described in titlehot-e at RVA 0x1b2b30 protects tracked textures only. It supplies no evidence for ped, vehicle or prop lifetime. The existing host ABI restricts memory copies to the title image. It cannot supply a heap view. See the sibling branches' include/replay/ped_reader.hpp and include/replay/vehicle_reader.hpp and the re-hostapi handoff.
+
+For each supported build, identify the writer and destruction paths for each requested range, including worker jobs and streaming. Trace the corresponding join or existing published-buffer ownership through the start of the next update. Record the image identity, expected code signatures, owner thread, dependency edges, and lifetime of any nested allocations. A transform-buffer flip proves only ownership of those transform bytes. Exclude unproven optional channels and reject a capture if any required dependency lacks protection.
+
+## Proposed host extension
+
+Negotiate an optional versioned capability with struct size. Pre-register a host-owned, allowlisted gather plan while capture is idle. Use simulation tick, simulation time, world generation, image identity and channel mask as frame metadata. Publish at most once per simulation tick. Keep presentation correlation separate. Gate capture on affirmative local-only status. On session change stop publishing, invalidate the generation and discard pending old-generation output before delivery or persistence.
+
+At the verified boundary, try to claim a preallocated slot. Copy only the registered transitive ranges needed for this sample, preserving original virtual addresses as lookup keys. Include mutable image roots alongside heap fields. Immutable signature data can be shared per verified image lifetime. Validate object membership, bounds and allocation lifetime while the title owns the stable state. Bound traversal by node count, bytes and operations, including pointer chains. If a required range is missing, the budget runs out, or no slot is free, discard the entire tick and count the reason. No allocation, blocking wait, mod callback, file I/O or retry on the simulation thread. Copying still costs simulation time. A genuinely asynchronous gather requires an existing title-owned immutable version with a proven nonblocking pin covering all referenced allocations.
+
+A single recorder worker acquires the oldest complete slot. Supply the readers' existing exact-copy callback with an opaque lease context. Look up only captured bytes. Reject holes, overflow and reads outside the captured set. Normalize overlapping/adjacent gathered ranges before exposing the view so exact reads spanning contiguous captured bytes work. Bind readers against that generation, follow all related entities within the same lease, then serialize owned values and release. Title VAs are transient lookup keys. No pointer or lease escapes the callback. Release on every error path. Stop capture and drain outstanding leases before destroying slot storage on unload. Preserve tick gaps when the producer drops frames.
+
+## Offline validation
+
+tests/snapshot_handoff_test.cpp models one simulation producer and one recorder consumer with two fixed slots. Release/acquire operations transfer ownership in both directions. The fixture provides an already stable root and pointee, each in a separate range. A held lease remains readable while the producer reuses the same simulated addresses, publishes the next tick and drops a third attempt. After release, the producer reuses the slot and the worker consumes both remaining ticks in order. The fixture also checks missing ranges, boundary crossing, maximum address, incomplete capture and an unconfirmed local session.
+
+Compile the standalone fixture with g++ -std=c++17 -Wall -Wextra -Werror -static. The test exercises handoff only. Production gathering, range normalization, build verification, session invalidation, and simulation/render correlation require host integration. No game run or timing measurement.

@@ -1,0 +1,93 @@
+cmake_minimum_required(VERSION 3.20)
+project(ReplayEditor VERSION 0.1.0 LANGUAGES CXX)
+
+if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    message(FATAL_ERROR "ReplayEditor requires a 64-bit Windows toolchain")
+endif()
+
+# Feature branches place production translation units under src/ and tests under tests/.
+file(GLOB_RECURSE editor_sources CONFIGURE_DEPENDS src/*.cpp)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/overlay/CMakeLists.txt")
+    add_subdirectory(src/overlay)
+    list(FILTER editor_sources EXCLUDE REGEX "/src/overlay/")
+endif()
+add_library(ReplayEditor SHARED ${editor_sources})
+target_compile_features(ReplayEditor PRIVATE cxx_std_17)
+target_compile_definitions(ReplayEditor PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+target_include_directories(ReplayEditor PRIVATE include src)
+target_link_libraries(ReplayEditor PRIVATE d3d12 dxgi dxguid d3dcompiler)
+set_target_properties(ReplayEditor PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/mods")
+install(TARGETS ReplayEditor RUNTIME DESTINATION mods)
+set(replay_notices LICENSE NOTICE.md THIRD_PARTY_NOTICES.md licenses/FreeCamera.md third_party/imgui/LICENSE.txt)
+add_custom_target(replay_notices_copy
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:ReplayEditor>/ReplayEditor/licenses"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${replay_notices} "$<TARGET_FILE_DIR:ReplayEditor>/ReplayEditor/licenses"
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" VERBATIM)
+add_dependencies(ReplayEditor replay_notices_copy)
+install(FILES ${replay_notices} DESTINATION mods/ReplayEditor/licenses)
+
+set(REPLAY_FFMPEG_DIR "" CACHE PATH "Prepared directory containing ffmpeg.exe, runtime DLLs and licenses/*.txt")
+set(REPLAY_PICTURE_FFMPEG_SDK "" CACHE PATH "FFmpeg development prefix for hardware picture capture")
+find_path(REPLAY_PICTURE_AV_INCLUDE libavcodec/avcodec.h
+    HINTS "${REPLAY_PICTURE_FFMPEG_SDK}/include" "${REPLAY_FFMPEG_DIR}/../include")
+function(replay_picture_codec target)
+    if(REPLAY_PICTURE_AV_INCLUDE)
+        target_compile_definitions(${target} PRIVATE REPLAY_PICTURE_AVCODEC)
+        target_include_directories(${target} PRIVATE "${REPLAY_PICTURE_AV_INCLUDE}")
+    endif()
+endfunction()
+replay_picture_codec(ReplayEditor)
+if(REPLAY_FFMPEG_DIR)
+    if(NOT EXISTS "${REPLAY_FFMPEG_DIR}/ffmpeg.exe")
+        message(FATAL_ERROR "REPLAY_FFMPEG_DIR must contain ffmpeg.exe")
+    endif()
+    file(GLOB encoder_dlls CONFIGURE_DEPENDS "${REPLAY_FFMPEG_DIR}/*.dll")
+    file(GLOB encoder_notices CONFIGURE_DEPENDS "${REPLAY_FFMPEG_DIR}/licenses/*.txt")
+    install(FILES "${REPLAY_FFMPEG_DIR}/ffmpeg.exe" ${encoder_dlls} DESTINATION mods/ReplayEditor/ffmpeg)
+    if(encoder_notices)
+        install(FILES ${encoder_notices} DESTINATION mods/ReplayEditor/ffmpeg/licenses)
+    endif()
+endif()
+
+if(TARGET replay_overlay)
+    target_link_libraries(ReplayEditor PRIVATE replay_overlay)
+endif()
+if(MSVC)
+    # PCM decoding reads host memory under the capture mutex. Unwind its lock
+    # when the outer mixer callback catches an access violation.
+    set_property(SOURCE src/audio/audio.cpp APPEND PROPERTY COMPILE_OPTIONS /EHa)
+    target_compile_options(ReplayEditor PRIVATE /utf-8)
+endif()
+if(IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/editor/lang")
+    file(GLOB catalogs CONFIGURE_DEPENDS editor/lang/*.lang)
+    add_custom_target(replay_catalogs
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:ReplayEditor>/ReplayEditor/lang"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${catalogs} "$<TARGET_FILE_DIR:ReplayEditor>/ReplayEditor/lang"
+        VERBATIM)
+    add_dependencies(ReplayEditor replay_catalogs)
+    install(FILES ${catalogs} DESTINATION mods/ReplayEditor/lang)
+endif()
+
+include(CTest)
+if(BUILD_TESTING)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/i18n_tests.cpp")
+        add_executable(i18n_tests tests/i18n_tests.cpp)
+        target_include_directories(i18n_tests PRIVATE include)
+        target_compile_features(i18n_tests PRIVATE cxx_std_17)
+        target_compile_options(i18n_tests PRIVATE "$<$<CXX_COMPILER_ID:MSVC>:/utf-8>")
+        add_test(NAME catalogs COMMAND i18n_tests "${CMAKE_CURRENT_SOURCE_DIR}/editor/lang")
+    endif()
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/clip_format_tests.cpp")
+        add_executable(clip_format_tests tests/clip_format_tests.cpp src/clip_format.cpp)
+        target_include_directories(clip_format_tests PRIVATE include)
+        target_compile_features(clip_format_tests PRIVATE cxx_std_17)
+        add_test(NAME clip_format COMMAND clip_format_tests)
+    endif()
+    add_executable(replay_load_smoke tests/load_smoke.cpp)
+    target_compile_features(replay_load_smoke PRIVATE cxx_std_17)
+    add_test(NAME replay_load COMMAND replay_load_smoke "$<TARGET_FILE:ReplayEditor>")
+    add_custom_target(smoke
+        COMMAND "$<TARGET_FILE:replay_load_smoke>" "$<TARGET_FILE:ReplayEditor>"
+        DEPENDS replay_load_smoke ReplayEditor VERBATIM)
+    include(tests/unit.cmake)
+endif()

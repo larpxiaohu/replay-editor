@@ -1,0 +1,42 @@
+--- a/scripts/launcher-gui.ps1
++++ b/scripts/launcher-gui.ps1
+@@ -5520,6 +5520,8 @@
+                 </Grid>
+               </Border>
+ 
++              <CheckBox x:Name="ReplayHostCheck" Style="{StaticResource DarkCheck}" Margin="0,0,0,14"
++                        Content="Enable mod host API for Replay Editor" ToolTip="Enables the host API for all loaded mods on the next launch."/>
+               <Border x:Name="ModsDisabledBanner" Style="{StaticResource WarnCard}" Visibility="Collapsed" Margin="0,0,0,14">
+                 <TextBlock TextWrapping="Wrap" Foreground="#F1DDB8" FontSize="13" Text="Mods are currently switched off (XIAOHU_NO_MODS=1). No mods will load when you start the game until you switch Load mods back on."/>
+               </Border>
+@@ -6160,6 +6162,9 @@
+ 
+ function Update-ModsUi {
+     $ctx = Get-ActiveModsContext
++    $hostSettings = Get-EntriesKeyMap (Read-SettingsFile (Get-SettingsPath))
++    $ui.ReplayHostCheck.IsChecked = ($hostSettings['XIAOHU_MOD_HOST_API'] -eq '1')
++    $ui.ReplayHostCheck.IsEnabled = -not $script:ReadOnlyMode
+     $ui.ModsPathText.Text = $ctx.TargetModsDir
+ 
+     $modsEnabled = Get-LoadModsEnabled (Get-SettingsPath)
+@@ -8658,6 +8663,20 @@
+ $ui.F1SearchBox.Add_TextChanged({ Update-F1SearchFilter })
+ $ui.F1SearchClear.Add_Click({ $ui.F1SearchBox.Text = ''; [void]$ui.F1SearchBox.Focus() })
+ 
++$ui.ReplayHostCheck.Add_Click({
++        if ($script:ReadOnlyMode) { return }
++        try {
++            $path = Get-SettingsPath
++            $entries = Read-SettingsFile $path
++            $value = if ($ui.ReplayHostCheck.IsChecked) { '1' } else { '0' }
++            [void](Set-SettingEntry $entries 'XIAOHU_MOD_HOST_API' $value)
++            Write-SettingsFile $path $entries
++            $script:SetStamp = ''
++        } catch {
++            Set-ModsActionMessage "Could not save mod host API setting: $($_.Exception.Message)" 'bad'
++        }
++        Update-ModsUi
++    })
+ $ui.ModsLoadToggle.Add_Click({
+         if ($script:ModsSyncing) { return }
+         $wantOn = [bool]$ui.ModsLoadToggle.IsChecked
