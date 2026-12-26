@@ -30,7 +30,7 @@ void transitions() {
     auto mid = markers::evaluate({a,b},2,{});
     assert(mid && camera::valid(mid->camera));
     assert(near(mid->camera.position[0],8) && near(mid->camera.back[1],1));
-    assert(near(mid->speedPercent,60) && near(mid->camera.vertical_fov_degrees,80));
+    assert(near(mid->speedPercent,100) && near(mid->camera.vertical_fov_degrees,80));
     assert(near(mid->focusMeters,7) && near(mid->blurPercent,20) && near(mid->shakePercent,40));
     assert(near(markers::evaluate({a,b},-1,{})->camera.position[0],0));
     assert(near(markers::evaluate({a,b},6,{})->camera.position[0],16));
@@ -149,4 +149,44 @@ int main() {
     turn[0].spline = ui::SplineSettings{ui::SplineProfile::perSegment,1,0,0,0};
     const auto local = markers::evaluate(turn,.3,{},defaults);
     assert(local && local->camera.position[1] < initial->camera.position[1]);
+
+    // Orbit azimuth/pitch on presets, auto-focus DoF on target actor, deterministic shake, and retiming.
+    {
+        markers::Scene scene{markers::Transform{{0,0,0},{}}, movingTarget};
+        ui::Marker orb;
+        orb.camera = ui::Camera::back;
+        orb.lookAt = {9, 2};
+        orb.presetDistanceMeters = 4.f;
+        orb.rotationDegrees[2] = 90.f; // orbit 90 deg around target
+        orb.focusMeters = 0.f;         // auto-focus on target actor
+        orb.blurPercent = 50.f;
+        orb.shakePercent = 60.f;
+        const auto s0 = markers::evaluate({orb}, 2.0, scene);
+        assert(s0 && camera::valid(s0->camera));
+        // Target at t=2 is (2,0,1); distance from camera to target must be ~4.0 m and auto-focus matches.
+        assert(std::abs(s0->focusMeters - 4.0f) < 0.01f);
+        assert(near(s0->blurPercent, 50.f) && near(s0->shakePercent, 60.f));
+        // Deterministic shake perturbs valid pose identically for same time & seed, and differs across times.
+        const auto sh1 = markers::apply_shake(s0->camera, 1.25, 60.f, 7);
+        const auto sh2 = markers::apply_shake(s0->camera, 1.25, 60.f, 7);
+        const auto sh3 = markers::apply_shake(s0->camera, 1.75, 60.f, 7);
+        assert(camera::valid(sh1) && camera::valid(sh3));
+        assert(near(sh1.position[0], sh2.position[0]) && near(sh1.back[0], sh2.back[0]));
+        assert(!near(sh1.back[0], s0->camera.back[0]) || !near(sh1.back[2], s0->camera.back[2]));
+        assert(!near(sh1.back[0], sh3.back[0]) || !near(sh1.back[2], sh3.back[2]));
+        // Zero shake leaves pose untouched.
+        const auto sh0 = markers::apply_shake(s0->camera, 1.25, 0.f, 7);
+        assert(near(sh0.position[0], s0->camera.position[0]) && near(sh0.back[0], s0->camera.back[0]));
+
+        // Per-marker retiming (5-200%): [0,1] at 50% -> 2s output; [1,2] at 200% -> 0.5s output; total 2.5s.
+        ui::Marker r0, r1;
+        r0.seconds = 0.0; r0.speedPercent = 50.f;
+        r1.seconds = 1.0; r1.speedPercent = 200.f;
+        const std::vector<ui::Marker> retime{r0, r1};
+        assert(std::abs(markers::retimed_duration(retime, 0.0, 2.0) - 2.5) < 1e-6);
+        assert(std::abs(markers::source_time_at_output(retime, 0.0, 2.0, 1.0) - 0.5) < 1e-6);
+        assert(std::abs(markers::source_time_at_output(retime, 0.0, 2.0, 2.0) - 1.0) < 1e-6);
+        assert(std::abs(markers::source_time_at_output(retime, 0.0, 2.0, 2.25) - 1.5) < 1e-6);
+        assert(std::abs(markers::source_time_at_output(retime, 0.0, 2.0, 2.5) - 2.0) < 1e-6);
+    }
 }

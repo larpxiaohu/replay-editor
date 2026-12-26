@@ -16,7 +16,7 @@ The v1 host table exposes a fixed seconds-per-update mode and a Present counter.
 | FFV1 | New .mkv file, PCM when audio supplied |
 | PNG sequence | New directory containing numbered PNGs starting at 000001 and optional audio.wav |
 
-Hardware encoding depends on the FFmpeg build, adapter and driver. Capture reuses one GPU readback buffer and one packed CPU frame. Only encoded output and the optional WAV sidecar are staged on disk. A completed movie or PNG directory is renamed into place without overwriting an existing destination. A process crash can leave partial output in the staging directory. SDR is the default output. The readback worker preserves encoded 8-bit SDR bytes, quantizes 10-bit SDR, decodes HDR10 PQ and transforms Rec.2020 to Rec.709, or normalizes linear scRGB using 80 nits per unit. SDR diffuse white is 203 nits. Values beyond SDR white or gamut clip at the sRGB output. YUV presets request limited-range BT.709 matrix conversion. RGB presets retain full range.
+Hardware encoding depends on the FFmpeg build, adapter and driver. Capture reuses one GPU readback buffer and one packed CPU frame. Only encoded output and the optional WAV sidecar are staged on disk. A completed movie or PNG directory is renamed into place without overwriting an existing destination; a taken name gets a number. See "When something goes wrong" for unfinished films. SDR is the default output. The readback worker preserves encoded 8-bit SDR bytes, quantizes 10-bit SDR, decodes HDR10 PQ and transforms Rec.2020 to Rec.709, or normalizes linear scRGB using 80 nits per unit. SDR diffuse white is 203 nits. Light up to 60 % of it is unchanged; above, a shoulder carries highlights up to about 1000 nits with their hue. Values outside the gamut clip at the sRGB output. YUV presets request limited-range BT.709 matrix conversion. RGB presets retain full range.
 
 For HDR10, set Settings::codec to Codec::HevcHdr10Cpu or Codec::Av1Hdr10Cpu and pass the source colour space to Session::record. These presets accept full-range R10G10B10A2 PQ/BT.2020 or R16G16B16A16_FLOAT linear scRGB. The readback worker preserves PQ code values or converts linear Rec.709 to Rec.2020 before applying ST 2084. It streams full-range RGB48 to FFmpeg for limited-range 10-bit 4:2:0 encoding. Both presets declare a BT.2020/D65 mastering display spanning 0.005 to 1000 nits. This fixed mastering target describes the preset. It is independent of scene light levels.
 
@@ -26,11 +26,13 @@ The standalone test in `tests/export_warp.cpp` builds through the export_warp CM
 
 From the integrated checkout, run the pinned build plan and build in an x64 developer shell using the commands in [the dependency guide](../dependencies/README.md). For development set Settings::ffmpeg to the absolute executable path printed by prepare-ffmpeg.ps1. For installation copy the contents of the built FFmpeg tools directory, including its companion DLLs, to mods/ReplayEditor/ffmpeg/ and include the notices from the dependency guide. With Settings::ffmpeg empty, the session finds ffmpeg.exe there relative to the loaded ReplayEditor.dll. An explicit path takes precedence. A missing executable fails session creation before the clock is acquired.
 
-## Export presets
+## Export presets and options
 
-Select **Export preset** on the editor Home screen. The selection applies to clip and project exports, including Ctrl+E, until the editor exits. The default uses the playback plan's encoder, destination and frame rate.
+Select **Export preset**, **Codec**, **Quality**, **Motion blur**, **Letterbox**, **Film grain**, and **Chapters** in the editor Export Options panel (or in **Replay Settings** for persistent defaults). These settings apply consistently across picture clip exports, project exports, **3D Replay** scene exports, mixed 3D + picture project exports, and **Frozen Shot** dolly exports.
 
-The 1080p60, 1440p60, 4K30, 4K60 and vertical 1080Ã—1920p60 presets use software H.264 in MP4. They center-crop the captured image to the chosen aspect ratio before scaling. Preset frame rates drive the fixed-step clock and the encoder together. Lossless archive writes the captured SDR pixels at the plan's original size and rate using FFV1 in Matroska. HDR input still passes through the capture path's SDR conversion.
+The 1080p60, 1440p60, 4K30, 4K60, and Vertical 1080×1920p60 delivery presets preserve your chosen delivery MP4 codec (defaulting to H.264 NVENC, or HEVC/AV1 NVENC/AMF/QSV/CPU) and emit `.mp4`. ProRes and DNxHR emit `.mov`, Lossless archive (FFV1) emits `.mkv`, and PNG sequence writes a directory of numbered PNGs plus optional `audio.wav`.
+
+Quality maps to rate-control parameters per encoder (NVENC VBR `-cq` + `-preset`, CPU `-crf`, ProRes profile, DNxHR profile). SDR exports chain the selected colour look LUT, vignette, motion blur (see "Shutter and time-lapse"), `drawbox` cinematic letterbox (2.39:1 / 2.00:1 / 1.85:1), `noise` film grain, and FFMETADATA1 chapter markers when enabled.
 
 The worker adds the preset to the plan's output stem, for example `Ride-4k30.mp4` or `Ride-archive.mkv`. Repeated exports add `-2`, `-3` and so on. If another writer claims the selected name before publication, the job reports failure and preserves the existing file.
 
@@ -41,7 +43,7 @@ Playback plan providers receive the selected preset in the UI snapshot. Supply t
 A module that implements playback supplies a verified rendered index, requests submission callbacks and returns a
 `PlaybackExport` from `Modules::playback_export`. The source owns the playback clock, edited duration in microseconds,
 absolute output directory, optional synchronized game WAV and project composition. The default plan writes a new
-60 fps FFV1 movie. The controller snapshots project audio, grade and preset at Ctrl+E and composes each acknowledged
+60 fps FFV1 movie. The controller snapshots project audio, grade and preset at Ctrl+Shift+E and composes each acknowledged
 output timestamp before capturing it. F7 and the progress window interrupt a stalled encoder write. A revoked local
 session cancels through the same path.
 
@@ -49,4 +51,41 @@ The HDR10 HEVC and AV1 presets preserve source dimensions and frame rate. Their 
 swapchain colour space via the negotiated Present v2 callback or `Modules::color_space`. Select the original look for HDR10. The colour LUTs operate in SDR.
 
 
-The installed editor resolves a selected clip or project against the gallery and writes its movie under `%LOCALAPPDATA%/ReplayEditor/exports`. Stored pictures use the clip timestamps and project trims. The project mix is captured after preceding edits have been applied. SDR export supports the selected grade. Choose the original look and HDR10 HEVC or HDR10 AV1 for projects containing native HDR PICT v3 or v6 pictures throughout. Recording those pictures requires the host to identify a PQ or linear scRGB swapchain. Older SDR-only recordings can use the SDR presets.
+The installed editor resolves a selected clip or project against the gallery and writes its movie to `Videos\GTA VI` (a redirected data root keeps an `exports` folder of its own). Stored pictures use the clip timestamps and project trims. The project mix is captured after preceding edits have been applied. SDR export supports the selected grade. Choose the original look and HDR10 HEVC or HDR10 AV1 for projects containing native HDR PICT v3 or v6 pictures throughout. Recording those pictures requires the host to identify a PQ or linear scRGB swapchain. Older SDR-only recordings can use the SDR presets.
+
+## Encoders on every PC
+
+The selected codec is a wish. When the first frame arrives, the worker asks the installed FFmpeg to encode eight small frames, scaled to the size of the film, with the settings of the film. If that fails it tries the same format on the other makers' cards, then the processor, and at last the H.264 encoder of Windows:
+
+`H.264 NVIDIA → H.264 AMD → H.264 Intel → libx264 → h264_mf` (HEVC and AV1 the same way, ending in H.264)
+
+No card writes H.264 wider than 4096 pixels, so such a film (5120 x 1440) becomes HEVC on the card. Pictures below 256 x 128 go to the processor. `Progress::encoder` names what is used and `Progress::note` says so when it is not what was asked. ProRes, DNxHR, FFV1 and PNG have no alternative and need none. An encoder that dies on the way is replaced and the film starts again if its pictures can be read again (recorded pictures).
+
+## When something goes wrong
+
+| Event | What the player gets |
+| --- | --- |
+| Encoder hangs | It is given up after 20 to 30 seconds and rests until the game is started again; the processor takes over where the pictures can be read again. `REPLAY_EDITOR_NO_CARD_ENCODER=1` films on the processor always. FFmpeg ends with the game. |
+| Encoder fails | FFmpeg's own message in one sentence. Its output goes to `encoder.log` in the staging folder. |
+| Drive below 512 MB at the start | The export is refused with the free space in the message. |
+| Drive below 256 MB on the way | The film ends there and is kept as `..._unfinished.mp4`. Sound is cut where the picture ends. |
+| Scene closed, game loaded another session, window size changed | The same, with that reason. |
+| Player presses cancel | Nothing is left behind. |
+| Crash or power cut | The film is written in pieces that play on their own (`hybrid_fragmented`), a key frame every two seconds, flushed to the drive every 15 seconds. The next start of the editor publishes it as `..._unfinished`. `owner.lock` tells a dead export from a running one. |
+| Finished film cannot be renamed | It stays in the staging folder and is published at the next start. |
+
+A finished `.mp4` is an ordinary one, with its index at the end. FFmpeg 7.1 or newer is required for `hybrid_fragmented`. `delay_moov` is needed with it: without it the picture starts two frames after the sound. Paths longer than 260 characters work. The PC does not go to sleep during an export.
+
+## Shutter and time-lapse
+
+For rendered films (3D Replay, mixed projects, Frozen Shot) motion blur is a real shutter: every frame of the film is rendered as eight moments, and the first 2, 4, 6 or 8 of them (90, 180, 270, 360 degrees) are averaged in linear light. The moments the shutter is closed for are skipped, so 180 degrees costs four times the render time and 360 degrees eight times. `Settings::subSamples` counts them; `frames` and `fpsNumerator` count moments. Recorded pictures at normal speed have no moments in between, so FFmpeg blends neighbouring frames (`tmix`) as before.
+
+A 3D film takes the picture the game shows, upscaler included: at a render scale of 0.5 a 1080p film is drawn in 960x544. For films set the render scale to 1.0 (F1); speed does not matter there. In a test script `export options settle=N` (0 to 8, 0 is normal) lets N more pictures of every moment go by before one is taken, so that the upscaler settles on it; the film takes longer, and the trees and the water, which do not wait, move faster in it.
+
+Time-lapse (1x to 120x) multiplies the speed of the camera markers. Recorded sound follows up to double speed and is left out above; project music stays at its own speed. `controller/export_timing.hpp` is the one clock for picture, sound, titles and chapters. Sound is placed anew every 10 ms, so it cannot drift: ten minutes measured under one frame.
+
+A 16:9 game picture inside a wider window loses its black sides, in films and stills.
+
+## FFmpeg: what is delivered
+
+The editor's package contains no FFmpeg. The launcher downloads the "9.1 full shared" build from its publisher (gyan.dev, 105 MB packed, about 235 MB on the drive, SHA-256 pinned) when the player switches the camera suite on. The build is under GPL version 3; its LICENSE and README, with the address of the source of FFmpeg and the list of its libraries, come with the download and must stay beside it. Because the project does not hand the binaries out, the publisher answers for their source. Whoever puts those files into a package of their own takes over that duty: the complete source of FFmpeg and of every library in it, at the same place, for as long as the package is offered.

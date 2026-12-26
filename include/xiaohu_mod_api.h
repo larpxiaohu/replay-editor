@@ -28,7 +28,9 @@ typedef struct XiaohuInput {
     intptr_t lparam;
     const XiaohuPad *pad;
 } XiaohuInput;
-/* Window or title input thread. Return nonzero to consume this event. */
+/* Window, raw mouse or title input thread. Return nonzero to consume this
+   event. 2 also lets the Windows pointer go until another answer. Older hosts
+   take 2 for 1. */
 typedef int32_t (*XiaohuInputCallback)(const XiaohuInput *);
 typedef struct XiaohuAudio {
     const void *samples; /* borrowed interleaved PCM; NULL means silence */

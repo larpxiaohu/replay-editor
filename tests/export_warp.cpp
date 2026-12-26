@@ -3,6 +3,7 @@
 #include "../include/replay/export.hpp"
 #include "../src/controller/export_worker.hpp"
 #include "../src/overlay/composition.h"
+#include "../src/overlay/pipelines.h"
 #include <d3d12.h>
 #include <dxgi1_4.h>
 #include <wrl/client.h>
@@ -102,6 +103,7 @@ int wmain(int argc, wchar_t** argv) try {
     if (argc >= 5) settings.audioWav = argv[4];
     if (composeFrames) {
         using replay::overlay::TransitionKind;
+        check(SUCCEEDED(replay::overlay::kit_now(device.Get(), desc.Format, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709)->result), "Overlay pipelines");
         edits.transitions = {{TransitionKind::ToWhite, 0, 16667},
                              {TransitionKind::FromWhite, 16667, 50001}};
         settings.compose = [&](uint64_t index, ID3D12GraphicsCommandList* commands, ID3D12Resource* target) -> HRESULT {

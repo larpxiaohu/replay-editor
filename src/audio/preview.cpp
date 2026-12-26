@@ -4,10 +4,12 @@
 #endif
 #include "replay/fault_guard.hpp"
 #include "replay/audio.hpp"
+#include "replay/audio_mixer.hpp"
 #include <windows.h>
 #include <mmsystem.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <thread>
 #ifdef _MSC_VER
@@ -24,10 +26,12 @@ struct Preview::Voice {
     HWAVEOUT output{};
     std::thread thread;
     std::shared_ptr<const Clip> clip;
-    double position, speed;
+    std::shared_ptr<const Mixer> mixer;
+    double position;
+    std::atomic<double> speed;
 
-    Voice(std::shared_ptr<const Clip> c, double p, double s)
-        : clip(std::move(c)), position(p), speed(s) {}
+    Voice(std::shared_ptr<const Clip> c, std::shared_ptr<const Mixer> m, double p, double s)
+        : clip(std::move(c)), mixer(std::move(m)), position(p), speed(s) {}
     ~Voice() {
         if (cancel) SetEvent(cancel);
         if (thread.joinable()) thread.join();
@@ -41,10 +45,17 @@ struct Preview::Voice {
         if (done) CloseHandle(done);
         if (cancel) CloseHandle(cancel);
     }
+    double total_frames() const {
+        return mixer ? double(mixer->total_frames()) : double(clip->stereo.size() / 2);
+    }
     bool queue(Buffer& b) {
-        const auto remaining = double(clip->stereo.size()/2) - position;
-        const auto n = static_cast<size_t>(std::min(double(quantum),std::ceil(remaining/speed)));
-        position = clip->render(position,speed,b.pcm.data(),n);
+        const auto remaining = total_frames() - position;
+        if (remaining <= 0) return false;
+        const double pace = speed.load(std::memory_order_relaxed);
+        const auto n = static_cast<size_t>(std::min(double(quantum),std::ceil(remaining/pace)));
+        if (!n) return false;
+        position = mixer ? mixer->render(position,pace,b.pcm.data(),n)
+                         : clip->render(position,pace,b.pcm.data(),n);
         const int level=previewPercent.load(std::memory_order_relaxed);
         if (level!=100) for (size_t i=0;i<n*2;++i) b.pcm[i]=static_cast<int16_t>(b.pcm[i]*level/100);
         b.hdr.dwBufferLength = static_cast<DWORD>(n*4);
@@ -58,7 +69,7 @@ struct Preview::Voice {
             b.hdr.lpData = reinterpret_cast<char*>(b.pcm.data());
             b.hdr.dwBufferLength = sizeof(b.pcm);
             if (waveOutPrepareHeader(output,&b.hdr,sizeof(b.hdr)) != MMSYSERR_NOERROR) return false;
-            if (position < double(clip->stereo.size()/2) && !queue(b)) return false;
+            if (position < total_frames() && !queue(b)) return false;
         }
         thread = std::thread([this] { safety::guard([this] { play_buffers(); }); });
         return true;
@@ -66,9 +77,9 @@ struct Preview::Voice {
     void play_buffers() {
         HANDLE events[]{cancel,done};
         size_t next = 0;
-        while (!safety::disabled.load() && position < double(clip->stereo.size()/2)) {
+        while (!safety::disabled.load() && position < total_frames()) {
             if (WaitForMultipleObjects(2,events,FALSE,INFINITE) != WAIT_OBJECT_0+1) return;
-            for (unsigned i=0;i<buffers.size() && position<double(clip->stereo.size()/2);++i) {
+            for (unsigned i=0;i<buffers.size() && position<total_frames();++i) {
                 auto& b = buffers[next];
                 if (!(b.hdr.dwFlags & WHDR_DONE)) break;
                 if (!queue(b)) return;
@@ -82,9 +93,24 @@ bool Preview::play(std::shared_ptr<const Clip> clip, double seconds, double spee
     const double pos = seconds*rate;
     if (!clip || !(pos >= 0 && pos < double(clip->stereo.size()/2)) ||
         !(speed >= .05 && speed <= 2)) return false;
-    auto next = std::make_unique<Voice>(std::move(clip),pos,speed);
+    auto next = std::make_unique<Voice>(std::move(clip),nullptr,pos,speed);
     if (!next->start()) return false;
     voice_ = next.release();
+    return true;
+}
+bool Preview::play(std::shared_ptr<const Mixer> mixer, double seconds, double speed) {
+    stop();
+    const double pos = seconds*rate;
+    if (!mixer || !(pos >= 0 && pos < double(mixer->total_frames())) ||
+        !(speed >= .05 && speed <= 2)) return false;
+    auto next = std::make_unique<Voice>(nullptr,std::move(mixer),pos,speed);
+    if (!next->start()) return false;
+    voice_ = next.release();
+    return true;
+}
+bool Preview::set_speed(double speed) {
+    if (!voice_ || !(speed >= .05 && speed <= 2)) return false;
+    voice_->speed.store(speed, std::memory_order_relaxed);
     return true;
 }
 Preview::~Preview() { stop(); }

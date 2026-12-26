@@ -14,8 +14,8 @@ if(result EQUAL 0)
     file(READ "${raw}" green OFFSET ${frame_bytes} LIMIT 3 HEX)
 endif()
 file(REMOVE "${movie}" "${raw}")
-# Red and green convert to luma, then receive the 1.2 contrast curve.
-if(NOT result EQUAL 0 OR NOT red MATCHES "^(27|28)(27|28)(27|28)$" OR
-        NOT green MATCHES "^(c1|c2)(c1|c2)(c1|c2)$")
+# Red and green convert to luma (.213 and .715), then receive the contrast curve of 1.2.
+if(NOT result EQUAL 0 OR NOT red MATCHES "^(2d|2e)(2d|2e)(2d|2e)$" OR
+        NOT green MATCHES "^(bd|be|bf)(bd|be|bf)(bd|be|bf)$")
     message(FATAL_ERROR "Noir FFV1 export failed, decoded RGB ${red} / ${green}")
 endif()

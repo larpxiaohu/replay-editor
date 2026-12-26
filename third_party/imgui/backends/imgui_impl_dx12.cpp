@@ -555,7 +555,39 @@ bool    ImGui_ImplDX12_CreateDeviceObjects()
         return false;
     if (bd->pPipelineState)
         ImGui_ImplDX12_InvalidateDeviceObjects();
+    if (bd->InitInfo.ReadyRootSignature && bd->InitInfo.ReadyPipelineState)
+    {
+        bd->pRootSignature = bd->InitInfo.ReadyRootSignature;
+        bd->pRootSignature->AddRef();
+        bd->pPipelineState = bd->InitInfo.ReadyPipelineState;
+        bd->pPipelineState->AddRef();
+        return true;
+    }
+    return ImGui_ImplDX12_MakePipeline(bd->pd3dDevice, bd->RTVFormat, bd->DSVFormat, bd->InitInfo.OutputColorSpace, &bd->pRootSignature, &bd->pPipelineState);
+}
 
+static bool ImGui_ImplDX12_FillPipeline(ImGui_ImplDX12_Data* bd);
+
+bool    ImGui_ImplDX12_MakePipeline(ID3D12Device* device, DXGI_FORMAT rtv_format, DXGI_FORMAT dsv_format, DXGI_COLOR_SPACE_TYPE color_space, ID3D12RootSignature** out_root, ID3D12PipelineState** out_pipeline)
+{
+    ImGui_ImplDX12_Data data;
+    data.pd3dDevice = device;
+    data.RTVFormat = data.InitInfo.RTVFormat = rtv_format;
+    data.DSVFormat = data.InitInfo.DSVFormat = dsv_format;
+    data.InitInfo.OutputColorSpace = color_space;
+    if (!ImGui_ImplDX12_FillPipeline(&data))
+    {
+        SafeRelease(data.pRootSignature);
+        SafeRelease(data.pPipelineState);
+        return false;
+    }
+    *out_root = data.pRootSignature;
+    *out_pipeline = data.pPipelineState;
+    return true;
+}
+
+static bool ImGui_ImplDX12_FillPipeline(ImGui_ImplDX12_Data* bd)
+{
     // Create the root signature
     {
         D3D12_DESCRIPTOR_RANGE descRange = {};

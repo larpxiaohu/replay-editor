@@ -43,6 +43,22 @@ template<class F> void invoke_cpp(F& fn) noexcept {
     catch (...) { disable(); }
 }
 
+// Run one step whether or not the latch is set, and report instead of latching.
+// Used to hand the game back after a fault and around the editor's own threads.
+template<class F> bool attempt(F&& fn) noexcept {
+    struct Call { std::remove_reference_t<F>* fn; bool ok; } call{&fn, false};
+    void (*run)(void*) = [](void* ptr) {
+        auto& c = *static_cast<Call*>(ptr);
+        try { (*c.fn)(); c.ok = true; } catch (...) {}
+    };
+#if defined(_MSC_VER)
+    return invoke_seh(run, &call) && call.ok;
+#else
+    run(&call);
+    return call.ok;
+#endif
+}
+
 template<class F> void guard(F&& fn) noexcept {
     if (disabled.load(std::memory_order_acquire)) return;
 #if defined(_MSC_VER)

@@ -35,8 +35,21 @@ Both calls bind their heap, compute root signature, pipeline state and root para
 From an x64 MSVC developer prompt in the permitted build folder, compile and run the WARP test (substitute the checkout path).
 
 ```bat
-cl /nologo /EHsc /std:c++17 /W4 /WX .\src\fx\pipeline.cpp .\src\fx\cube.cpp .\tests\fx_warp.cpp /Fe:fx_warp.exe /link dxgi.lib
+cl /nologo /EHsc /std:c++17 /W4 /WX src\fx\pipeline.cpp src\fx\cube.cpp tests\fx_warp.cpp /Fe:fx_warp.exe /link dxgi.lib
 fx_warp.exe
 ```
 
 It compiles the shader, dispatches over a non-multiple-of-eight texture, validates pixel readback for HDR identity, shutter averaging, vector blur, focus distance, LUT grading and repeatable shake, and checks valid and truncated .cube streams.
+
+## The picture while editing
+
+`look_pass` draws on the host's Present list with pixel shaders, straight onto the back buffer, in two steps that can each be left out:
+
+1. `focus`, before stills and films take the picture. Half-size circle of confusion from the depth picture, a 64-tap disk gather that keeps a sharp subject free of its background, and a full-size join. Strength 100 % is a radius of 24 pixels at 1080 lines far behind the focus. Distances are measured from the eye, so a subject at the edge of the picture is as sharp as one in the middle.
+2. `look`, last of all before the editor's window: colour look, vignette, grain, bars and the frame of the export preset. The film gets the same from the encoder, so this step never reaches a film. An HDR picture is shown as the SDR film would show it; an HDR film has no look, only bars.
+
+Nothing is created or recorded while neither is asked for. The shaders are compiled on a thread of their own; until they are there the picture stays as it is, only an export waits. The host is told through `xiaohu_picture_pass_v1` for as long as a pass runs: it then hands out the depth picture and leaves generated frames out, which would lack the pass.
+
+## Time and weather of a clip
+
+The track `ENVO` of a clip, or of a clip inside a project, holds minute of the day and weather hash (`replay/clip_world.hpp`). 3D Replay puts them in the place of the recorded clock and weather in every `scene_apply_frame`; the host puts the game's own back when the scene ends.

@@ -8,8 +8,9 @@ static std::atomic<uint64_t> epoch{1};
 static uint64_t authority() { return epoch.load(); }
 static void check(bool ok, const char *) { assert(ok); }
 int main(int argc, char** argv) {
+    const bool highres = argc > 1 && std::string(argv[1]) == "highres";
     const bool hardware = argc > 1 && std::string(argv[1]) == "hardware";
-    const bool hdr = argc >= 2 && !hardware && std::string(argv[1]) != "no-encoder";
+    const bool hdr = argc >= 2 && !hardware && !highres && std::string(argv[1]) != "no-encoder";
     const uint64_t interval = hardware ? 16667 : Track::period_us;
     const bool scRGB = argc == 3 && std::string(argv[2]) == "scrgb";
     ComPtr<IDXGIFactory4> factory;
@@ -26,6 +27,79 @@ int main(int argc, char** argv) {
     check(SUCCEEDED(device->CreateCommandAllocator(qdesc.Type, IID_PPV_ARGS(&alloc))), "Allocator");
     check(SUCCEEDED(device->CreateCommandList(0, qdesc.Type, alloc.Get(), nullptr, IID_PPV_ARGS(&list))),
           "List");
+    if (highres) {
+        auto checkSize = [&](unsigned w, unsigned h, bool expectAccepted) {
+            D3D12_HEAP_PROPERTIES hp{};
+            hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+            hp.VisibleNodeMask = hp.CreationNodeMask = 1;
+            D3D12_RESOURCE_DESC d{};
+            d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+            d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            d.Width = w;
+            d.Height = h;
+            d.MipLevels = d.DepthOrArraySize = d.SampleDesc.Count = 1;
+            d.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+            ComPtr<ID3D12Resource> tex;
+            check(SUCCEEDED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d,
+                                                            D3D12_RESOURCE_STATE_PRESENT, nullptr,
+                                                            IID_PPV_ARGS(&tex))),
+                  "HighresSurface");
+            D3D12_DESCRIPTOR_HEAP_DESC rhd{};
+            rhd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+            rhd.NumDescriptors = 1;
+            ComPtr<ID3D12DescriptorHeap> rtvHeap;
+            check(SUCCEEDED(device->CreateDescriptorHeap(&rhd, IID_PPV_ARGS(&rtvHeap))), "HighresRTV");
+            auto rtvHandle = rtvHeap->GetCPUDescriptorHandleForHeapStart();
+            device->CreateRenderTargetView(tex.Get(), nullptr, rtvHandle);
+            Track t(authority);
+            epoch = 1;
+            XiaohuPresent pr{};
+            pr.queue = q.Get();
+            pr.command_list = list.Get();
+            pr.back_buffer = tex.Get();
+            pr.width = w;
+            pr.height = h;
+            pr.format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            pr.frame = 1;
+            pr.timestamp_ns = 0;
+            D3D12_RESOURCE_BARRIER br{};
+            br.Transition = {tex.Get(), 0, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET};
+            list->ResourceBarrier(1, &br);
+            const float red[] = {1.f, 0.f, 0.f, 1.f};
+            list->ClearRenderTargetView(rtvHandle, red, 0, nullptr);
+            std::swap(br.Transition.StateBefore, br.Transition.StateAfter);
+            list->ResourceBarrier(1, &br);
+            const bool recorded = t.record(true, pr, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+            assert(recorded == expectAccepted);
+            assert(SUCCEEDED(list->Close()));
+            ID3D12CommandList* lists[] = {list.Get()};
+            q->ExecuteCommandLists(1, lists);
+            if (recorded) {
+                t.retired(pr.frame, true);
+                t.drain();
+                auto snap = t.snapshot(0, 500000);
+                assert(snap.frames() == 1 && snap.width() == w && snap.height() == h);
+                auto wire = snap.serialize();
+                auto parsed = Clip::parse(wire);
+                assert(parsed && parsed->width() == w && parsed->height() == h && parsed->frames() == 1);
+                auto win = parsed->sample(0);
+                assert(win && win->width() == w && win->height() == h);
+                auto px = win->sample(0);
+                assert(px && px[0] >= 220 && px[1] <= 35 && px[2] <= 35 && px[3] == 255);
+            }
+            ComPtr<ID3D12Fence> done;
+            check(SUCCEEDED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&done))), "Fence");
+            assert(SUCCEEDED(q->Signal(done.Get(), 1)));
+            assert(SUCCEEDED(done->SetEventOnCompletion(1, nullptr)));
+            assert(SUCCEEDED(alloc->Reset()));
+            assert(SUCCEEDED(list->Reset(alloc.Get(), nullptr)));
+        };
+        checkSize(2560, 1440, true);
+        checkSize(3440, 1440, true);
+        checkSize(3840, 2160, true);
+        checkSize(4098, 2160, false);
+        return 0;
+    }
     D3D12_HEAP_PROPERTIES heap{};
     heap.Type = D3D12_HEAP_TYPE_DEFAULT;
     heap.VisibleNodeMask = heap.CreationNodeMask = 1;

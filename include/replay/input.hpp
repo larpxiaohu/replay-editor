@@ -10,7 +10,7 @@ namespace replay::input {
 enum class Command {
     none, toggle_editor, toggle_help, toggle_recording, save_buffer, toggle_freecam,
     export_project, play_pause, frame_back, frame_forward, speed_down, speed_up,
-    hide_ui, stop
+    hide_ui, stop, save_still
 };
 
 // The caller enqueues the command or forwards the original event to the UI and
@@ -36,14 +36,14 @@ struct Binding {
     bool allow_in_text;
 };
 
-using Bindings = std::array<Binding, 13>;
+using Bindings = std::array<Binding, 14>;
 inline constexpr Bindings default_bindings{{
     {Command::toggle_editor,    0x71, no_mod, false, true}, // F2
     {Command::toggle_help,      0x70, no_mod, true, true},  // F1
     {Command::toggle_recording, 0x73, no_mod, false, true}, // F4
     {Command::save_buffer,      0x73, shift, false, true},
-    {Command::toggle_freecam,   0x7a, no_mod, false, true}, // F11
-    {Command::export_project,    'E', ctrl, true, false},
+    {Command::toggle_freecam,   0x71, ctrl, false, true},   // Ctrl+F2: F1, F3 and F5 to F11 are the host's own
+    {Command::export_project,    'E', ctrl | shift, true, false}, // Ctrl + E is slowly upwards while flying
     {Command::play_pause,        'K', no_mod, true, false},
     {Command::frame_back,       0xbc, no_mod, true, false},
     {Command::frame_forward,    0xbe, no_mod, true, false},
@@ -51,6 +51,7 @@ inline constexpr Bindings default_bindings{{
     {Command::speed_up,         0xdd, no_mod, true, false},
     {Command::hide_ui,           'H', no_mod, true, false},
     {Command::stop,             0x76, no_mod, true, true},   // F7
+    {Command::save_still,        'P', no_mod, true, false},
 }};
 
 class Router {
@@ -73,8 +74,16 @@ public:
 
     // First matching binding wins. A zero virtual key disables that binding.
     void set_bindings(const Bindings& bindings) {
-        bindings_ = bindings;
-        for (auto& chord : overrides_) chord.store(0);
+        // Saving settings runs beside the window thread. The same actions in the
+        // same order need only the chords, which are read atomically.
+        bool same = true;
+        for (std::size_t i = 0; i < bindings_.size(); ++i)
+            same = same && bindings_[i].command == bindings[i].command &&
+                   bindings_[i].editor_only == bindings[i].editor_only &&
+                   bindings_[i].allow_in_text == bindings[i].allow_in_text;
+        if (!same) bindings_ = bindings;
+        for (std::size_t i = 0; i < bindings_.size(); ++i)
+            overrides_[i].store(1 + bindings[i].vk + (bindings[i].modifiers << 8));
     }
 
     // One settings writer. The window thread reads each overridden chord
@@ -97,6 +106,11 @@ public:
         if (!down) return release(key, context);
         if (key == Owner::game && context.editor_open) return {true, false};
         if (key != Owner::up) return held(key);
+        // Closing the game and the borderless switch stay Windows' and the host's.
+        if ((modifiers() & alt) && (vk == 0x73 || vk == 0x0d)) {
+            key = Owner::game;
+            return {};
+        }
         const Command action = shortcut(vk, context);
         if (action != Command::none) {
             key = Owner::shortcut;
@@ -151,6 +165,12 @@ private:
                 (!context.editing_text || binding.allow_in_text)) {
                 return binding.command;
             }
+        }
+        // Shift is held while running. A function key pressed meanwhile means
+        // the plain key, unless Shift with it has a meaning of its own.
+        if (flags == shift && vk >= 0x70 && vk <= 0x87) {
+            for (std::size_t i = 0; i < bindings_.size(); ++i)
+                if (matches(i, vk, no_mod) && !bindings_[i].editor_only) return bindings_[i].command;
         }
         return Command::none;
     }

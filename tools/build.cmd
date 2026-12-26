@@ -1,6 +1,6 @@
 @echo off
 setlocal
-if defined REPLAY_BUILD_ROOT (set "BUILD_ROOT=%REPLAY_BUILD_ROOT%") else set "BUILD_ROOT=build"
+if defined REPLAY_BUILD_ROOT (set "BUILD_ROOT=%REPLAY_BUILD_ROOT%") else set "BUILD_ROOT=%~dp0..\build"
 if not exist "%BUILD_ROOT%\tmp" mkdir "%BUILD_ROOT%\tmp" || exit /b 1
 set "TEMP=%BUILD_ROOT%\tmp"
 set "TMP=%TEMP%"

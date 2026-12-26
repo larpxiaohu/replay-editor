@@ -51,6 +51,8 @@ def verify_timeline(ffprobe, movie):
 
 host, mod, ffmpeg, build = (Path(arg).resolve() for arg in sys.argv[1:5])
 ffprobe = Path(sys.argv[5]) if len(sys.argv) > 5 else ffmpeg.with_name("ffprobe.exe")
+# The rolling record is off until switched on, and films are 1080p60 unless told to keep the size recorded.
+(mod.parent / "ReplayEditor.settings").write_text("ReplayEditor 1\nbufferSeconds 60\nexportPreset 0\nguideDone 1\n")
 with tempfile.TemporaryDirectory(dir=build) as directory:
     run(host, mod, ffmpeg, cwd=directory)
     movie = Path(directory) / "rolling.mkv"

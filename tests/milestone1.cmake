@@ -2,10 +2,10 @@ find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND AND REPLAY_TEST_FFPROBE)
     # Same entry point and controller as the mod, with synthetic module adapters.
     add_library(milestone1_mod MODULE src/controller/bootstrap.cpp tests/milestone_modules.cpp
-        ${controller_sources} src/gallery.cpp src/clip_format.cpp src/picture/format.cpp
-        src/recorder/entity_tracks.cpp src/recorder/snapshot_file_sink.cpp)
+        ${controller_sources} src/recorder/snapshot_file_sink.cpp)
     target_include_directories(milestone1_mod PRIVATE include src)
-    target_link_libraries(milestone1_mod PRIVATE replay_overlay)
+    replay_picture_codec(milestone1_mod)
+    target_link_libraries(milestone1_mod PRIVATE replay_overlay windowscodecs ole32 shell32)
     target_compile_features(milestone1_mod PRIVATE cxx_std_17)
     target_compile_definitions(milestone1_mod PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     add_executable(milestone1_host tests/milestone_host.cpp)

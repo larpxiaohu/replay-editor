@@ -1,5 +1,7 @@
 # Third-party notices for the FFmpeg export profile
 
+The published package downloads the FFmpeg 9.1 full shared build from its publisher instead (GPL version 3, see [what is delivered](../../docs/EXPORT.md#ffmpeg-what-is-delivered)). The rest of this file is for a package that builds and carries its own FFmpeg.
+
 This inventory describes the optional export tool built by this manifest. The pinned FFmpeg port determines the FFmpeg license from the actual configure output and installs the matching license text. Distribute the resulting copyright files with the tool and its runtime libraries.
 
 | Component | License or notice to accompany distribution |

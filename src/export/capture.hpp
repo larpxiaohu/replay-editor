@@ -20,10 +20,12 @@ class Capture {
 public:
     void copyPq10(std::vector<BYTE>& frame) { copyRows(frame, Pixels::pq10); }
     void record(ID3D12GraphicsCommandList*, ID3D12Resource*, DXGI_COLOR_SPACE_TYPE);
-    // An unacknowledged command list may still execute after teardown.
+    // An unacknowledged command list may still execute after teardown. Only the
+    // copy's destination is ours to keep. The host owns the back buffer: one
+    // reference left behind would block every later resize.
     void retainPendingCopy() {
         if (pendingSource) {
-            pendingSource.Detach();
+            pendingSource.Reset();
             readback.Detach();
         }
     }

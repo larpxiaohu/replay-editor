@@ -40,6 +40,7 @@ void run(const fs::path& dir) {
     for (std::size_t n=0; n<good.size(); ++n) refuse(Bytes(good.begin(),good.begin()+n));
     auto b = good;
     b[4]=2; checksum(b); refuse(b);
+    b=good; b[4]=3; checksum(b); refuse(b);
     b=good; b[30]^=1; refuse(b); // damaged payload
     b=good; b[14]=129; checksum(b); refuse(b);
     b=good; b[29]=255; checksum(b); refuse(b); // 64-bit length exceeds input
@@ -75,6 +76,43 @@ void run(const fs::path& dir) {
         CHECK(!encode(mixed,again,error));
         mixed=restored; mixed.audio.music[0].fade_out_ms=241;
         CHECK(!encode(mixed,again,error));
+
+        // Verify VPRJ v3 authored audio lanes round-trip and validation, while keeping v1/v2 readable.
+        Project v3 = restored;
+        v3.audio.score_lane = {85, false, false, 50, 75, 25};
+        v3.audio.ambience_lane = {60, false, true, 100, 120, 10};
+        v3.audio.effects_lane = {150, true, false, 0, 20, 40};
+        v3.audio.ambience = {{u8"E:/Audio/Rain_Loop.ogg", 0, 1200, 100, 900, 150, 20, 30, 80}};
+        v3.audio.effects = {{u8"E:/Audio/Click.flac", 300, 10, 0, 5, 15, 120}};
+        Bytes v3_bytes;
+        Project v3_restored;
+        CHECK(encode(v3, v3_bytes, error) && v3_bytes[4] == 3 && decode(v3_bytes, v3_restored, error));
+        CHECK(encode(v3_restored, again, error) && again == v3_bytes);
+        CHECK(v3_restored.audio.score_lane == v3.audio.score_lane);
+        CHECK(v3_restored.audio.ambience_lane == v3.audio.ambience_lane);
+        CHECK(v3_restored.audio.effects_lane == v3.audio.effects_lane);
+        CHECK(v3_restored.audio.ambience.size() == 1 && v3_restored.audio.ambience[0].crossfade_ms == 150);
+        CHECK(v3_restored.audio.effects.size() == 1 && v3_restored.audio.effects[0].start_ms == 300);
+        CHECK(fits_additional_entry(v3, {"clip.vclip", 100, 0, 100, {}}, error));
+
+        // Old v2 bytes still open into default v3 lane settings.
+        Project from_v2;
+        CHECK(decode(good, from_v2, error));
+        CHECK(from_v2.audio.score_lane.is_default() && from_v2.audio.ambience.empty() && from_v2.audio.effects.empty());
+
+        // Reject invalid v3 settings.
+        Project bad_v3 = v3;
+        bad_v3.audio.ambience[0].crossfade_ms = 401; // > (900 - 100) / 2
+        CHECK(!encode(bad_v3, again, error));
+        bad_v3 = v3;
+        bad_v3.audio.score_lane.duck_game_percent = 101;
+        CHECK(!encode(bad_v3, again, error));
+        bad_v3 = v3;
+        bad_v3.audio.effects[0].file = "http://example.invalid/sfx.wav";
+        CHECK(!encode(bad_v3, again, error));
+        auto bad_ver = v3_bytes;
+        bad_ver[4] = 4; checksum(bad_ver);
+        CHECK(!decode(bad_ver, v3_restored, error));
     }
     Project q;
     CHECK(encode(p,good,error) && decode(good,q,error));

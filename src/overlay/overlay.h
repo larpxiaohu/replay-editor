@@ -3,6 +3,8 @@
 #include <d3d12.h>
 #include <dxgi1_4.h>
 #include <memory>
+#include <string>
+#include <vector>
 
 struct ImGuiIO;
 
@@ -26,6 +28,13 @@ struct Ui {
     void (*paint)(void*) = nullptr;
 };
 
+// Readable from 720 lines up: 14 pixels there, 18 at 1080, 36 at 2160. Only
+// the height counts, so an ultrawide picture gets no larger letters.
+inline float text_size(unsigned height) {
+    const float size = float(int(float(height) / 60.f + .5f));
+    return size < 14.f ? 14.f : size > 48.f ? 48.f : size;
+}
+
 class Overlay {
 public:
     Overlay();
@@ -37,9 +46,17 @@ public:
     // is valid only for this draw. Zero means skip this image.
     UINT64 texture(ID3D12Resource* resource, D3D12_CPU_DESCRIPTOR_HANDLE srv);
     int add_font(const char* trusted_ttf_path);
-    // Exact mode reports E_PENDING when the current GPU slot is still in use.
+    // Typefaces for text and titles, first the main one, then those that fill in
+    // what it lacks (`text_faces` in fonts.hpp). One choice for all overlays and
+    // for stills. Takes effect with the next drawn frame. The size of the
+    // editor's own text follows the height of the picture.
+    static void set_text(const std::vector<std::string>& trusted_paths);
+    // S_FALSE: nothing drawn, and that includes the first frames, for which the
+    // pipelines are still being made on another thread. Exact mode reports
+    // E_PENDING instead, as when the current GPU slot is still in use.
     HRESULT present(const Frame&, const Ui&, bool exact = false);
 private:
+    struct Stage;
     struct State;
     std::unique_ptr<State> state_;
 };

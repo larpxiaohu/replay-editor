@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "../fence_wait.hpp"
 #include "overlay.h"
+#include "../ui/xiaohu_theme.hpp"
 #include "../color/surface.h"
 #include "composite.h"
+#include "fonts.hpp"
+#include "pipelines.h"
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "backends/imgui_impl_dx12.h"
@@ -11,6 +14,7 @@
 #include <array>
 #include <bitset>
 #include <chrono>
+#include <future>
 #include <vector>
 
 using Microsoft::WRL::ComPtr;
@@ -21,6 +25,7 @@ constexpr unsigned frames = 3;
 constexpr unsigned descriptor_count = 4096;
 constexpr unsigned images_per_frame = 256;
 using Clock = std::chrono::steady_clock;
+constexpr auto idle_after = std::chrono::seconds(30);
 
 struct CurrentContext {
     ImGuiContext* previous = ImGui::GetCurrentContext();
@@ -31,9 +36,59 @@ struct CurrentContext {
 
 }
 
-struct Overlay::State {
+// What one size of picture needs beside the kit: two pictures of its size, the
+// heaps and the fence. Quick to make, but it asks the driver for up to 100 MB,
+// so this too is done on a thread of its own.
+struct Overlay::Stage {
+    std::shared_ptr<const Kit> kit;
     std::unique_ptr<Composite> composite;
+    ComPtr<ID3D12DescriptorHeap> rtv, srv;
+    ComPtr<ID3D12Fence> fence;
+    unsigned stride = 0;
+    HRESULT result = E_FAIL;
     static constexpr unsigned compositeIndex = descriptor_count + images_per_frame * frames;
+
+    static HRESULT make(Stage& out, ID3D12Device* device, const D3D12_RESOURCE_DESC& picture,
+                        DXGI_FORMAT format, DXGI_COLOR_SPACE_TYPE color) {
+        auto hr = device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&out.fence));
+        if (FAILED(hr)) return hr;
+        D3D12_DESCRIPTOR_HEAP_DESC desc{};
+        desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+        desc.NumDescriptors = 1; // OMSetRenderTargets copies the CPU descriptor during recording.
+        hr = device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&out.rtv));
+        if (FAILED(hr)) return hr;
+        desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+        desc.NumDescriptors = compositeIndex + 2;
+        desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+        hr = device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&out.srv));
+        if (FAILED(hr)) return hr;
+        out.stride = device->GetDescriptorHandleIncrementSize(desc.Type);
+        if (color == DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709) return S_OK;
+        out.composite = std::make_unique<Composite>();
+        auto cpu = out.srv->GetCPUDescriptorHandleForHeapStart();
+        cpu.ptr += SIZE_T(compositeIndex) * out.stride;
+        return out.composite->initialize(device, picture, format, *out.kit, cpu, out.stride);
+    }
+
+    static std::unique_ptr<Stage> made(std::shared_ptr<const Kit> kit, ComPtr<ID3D12Device> device,
+                                       D3D12_RESOURCE_DESC picture, DXGI_FORMAT format, DXGI_COLOR_SPACE_TYPE color) {
+        auto stage = std::make_unique<Stage>();
+        stage->kit = std::move(kit);
+        safety::guard([&] { stage->result = make(*stage, device.Get(), picture, format, color); });
+        return stage;
+    }
+};
+
+struct Overlay::State {
+    std::shared_ptr<const Kit> kit;
+    std::unique_ptr<Composite> composite;
+    static constexpr unsigned compositeIndex = Stage::compositeIndex;
+    // The stage being made, and for what.
+    std::future<std::unique_ptr<Stage>> making;
+    const Kit* makingFor = nullptr;
+    UINT64 makingWidth = 0;
+    UINT makingHeight = 0;
+    std::shared_ptr<const fonts::Faces> faces;
     ImGuiContext* ctx;
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12CommandQueue> queue;
@@ -51,6 +106,7 @@ struct Overlay::State {
     DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
     DXGI_COLOR_SPACE_TYPE color{};
     Clock::time_point last{};
+    float textSize{};
 
     State() {
         auto* old = ImGui::GetCurrentContext();
@@ -75,6 +131,7 @@ struct Overlay::State {
         if (initialized) ImGui_ImplDX12_Shutdown();
         initialized = false;
         composite.reset();
+        kit.reset();
         device.Reset();
         queue.Reset();
         srv.Reset();
@@ -119,43 +176,70 @@ struct Overlay::State {
         self.descriptors.reset((cpu.ptr - self.srv->GetCPUDescriptorHandleForHeapStart().ptr) / self.stride);
     }
 
-    HRESULT initialize(const Frame& f) {
+    // The stage for this picture, or null while it is being made. `now`: made here.
+    std::unique_ptr<Stage> stage(const std::shared_ptr<const Kit>& with, const Frame& f,
+                                 const D3D12_RESOURCE_DESC& picture, bool now) {
+        if (now) return Stage::made(with, f.device, picture, f.format, f.color_space);
+        const bool wanted = makingFor == with.get() && makingWidth == picture.Width && makingHeight == picture.Height;
+        if (making.valid()) {
+            if (making.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return {};
+            auto ready = making.get();
+            if (wanted) return ready;
+        }
+        makingFor = with.get();
+        makingWidth = picture.Width;
+        makingHeight = picture.Height;
+        making = std::async(std::launch::async, Stage::made, with, ComPtr<ID3D12Device>(f.device), picture,
+                            f.format, f.color_space);
+        return {};
+    }
+
+    HRESULT adopt(Stage&& stage, const Frame& f) {
         device = f.device;
         queue = f.queue;
         format = f.format;
         color = f.color_space;
-        auto hr = device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence));
-        if (FAILED(hr)) return hr;
-        D3D12_DESCRIPTOR_HEAP_DESC desc{};
-        desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-        desc.NumDescriptors = 1; // OMSetRenderTargets copies the CPU descriptor during recording.
-        hr = device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&rtv));
-        if (FAILED(hr)) return hr;
-        desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-        desc.NumDescriptors = compositeIndex + 2;
-        desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
-        hr = device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&srv));
-        if (FAILED(hr)) return hr;
-        stride = device->GetDescriptorHandleIncrementSize(desc.Type);
+        kit = std::move(stage.kit);
+        composite = std::move(stage.composite);
+        rtv = std::move(stage.rtv);
+        srv = std::move(stage.srv);
+        fence = std::move(stage.fence);
+        stride = stage.stride;
         ImGui_ImplDX12_InitInfo info;
         info.Device = device.Get();
         info.CommandQueue = queue.Get();
         info.NumFramesInFlight = frames;
-        if (color != DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709) {
-            composite = std::make_unique<Composite>();
-            auto cpu = srv->GetCPUDescriptorHandleForHeapStart();
-            cpu.ptr += SIZE_T(compositeIndex) * stride;
-            hr = composite->initialize(device.Get(),f.buffer->GetDesc(),format,color,cpu,stride);
-            if (FAILED(hr)) return hr;
-        }
         info.RTVFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
         info.OutputColorSpace = DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709;
+        info.ReadyRootSignature = kit->uiRoot.Get();
+        info.ReadyPipelineState = kit->uiPipeline.Get();
         info.UserData = this;
         info.SrvDescriptorHeap = srv.Get();
         info.SrvDescriptorAllocFn = allocate;
         info.SrvDescriptorFreeFn = release;
         initialized = ImGui_ImplDX12_Init(&info);
         return initialized && ImGui_ImplDX12_CreateDeviceObjects() ? S_OK : E_FAIL;
+    }
+
+    // The chosen typefaces, and a text size that follows the picture's height.
+    void set_text(unsigned height) {
+        auto& io = ImGui::GetIO();
+        const auto now = fonts::current();
+        if (now != faces && !io.Fonts->Locked) {
+            faces = now;
+            if (auto* face = faces ? fonts::add_to(*io.Fonts, *faces) : nullptr) io.FontDefault = face;
+            textSize = 0.f;
+        }
+        // Also on a Windows without these typefaces: ImGui's own letters then, in the same look.
+        const float size = text_size(height);
+        if (size == textSize) return;
+        textSize = size;
+        auto& style = ImGui::GetStyle();
+        style = ImGuiStyle{};
+        ImGui::StyleColorsDark(&style);
+        replay_editor::ui::xh::apply(style);
+        style.ScaleAllSizes(size / 15.f);
+        style.FontSizeBase = size;
     }
 };
 
@@ -204,9 +288,23 @@ int Overlay::add_font(const char* path) {
     return atlas->AddFontFromMemoryTTF(bytes, static_cast<int>(length)) ? atlas->Fonts.Size - 1 : -1;
 }
 
+void Overlay::set_text(const std::vector<std::string>& trusted_paths) { fonts::use(trusted_paths); }
+
 HRESULT Overlay::present(const Frame& f, const Ui& ui, bool exact) {
+    // Ahead of the first thing there is to draw, most often while the title
+    // still loads: what the driver takes long for is on its way.
+    const bool drawable = f.device && color::supported(f.format, f.color_space);
+    const auto kit = drawable ? overlay::kit(f.device, f.format, f.color_space) : nullptr;
     // A hidden frame still owes the queue marker for the last visible draw.
-    if (!ui.paint && (!state_ || !state_->recorded)) return S_FALSE;
+    if (!ui.paint && (!state_ || !state_->recorded)) {
+        // Nothing shown for a while: the card's memory goes back to the title.
+        if (state_ && state_->initialized && Clock::now() - state_->last > idle_after &&
+            state_->fence->GetCompletedValue() >= state_->serial) {
+            CurrentContext use(state_->ctx);
+            state_->clear();
+        }
+        return S_FALSE;
+    }
     if (!state_) state_ = std::make_unique<State>();
     auto& s = *state_;
     CurrentContext use(s.ctx);
@@ -230,13 +328,20 @@ HRESULT Overlay::present(const Frame& f, const Ui& ui, bool exact) {
         s.format != f.format || s.color != f.color_space ||
         (s.composite && (s.composite->width != desc.Width || s.composite->height != desc.Height))) {
         if (s.fence && s.fence->GetCompletedValue() < s.serial) return exact ? E_PENDING : S_FALSE;
+        // Not ready: this frame goes without, or is asked for again. Never waited for.
+        if (!kit) return exact ? E_PENDING : S_FALSE;
+        if (FAILED(kit->result)) return kit->result;
+        auto stage = s.stage(kit, f, desc, exact);
+        if (!stage) return S_FALSE;
+        if (FAILED(stage->result)) return stage->result;
         s.clear();
-        hr = s.initialize(f);
+        hr = s.adopt(std::move(*stage), f);
         if (FAILED(hr)) { s.clear(); return hr; }
     }
     if (s.fence->GetCompletedValue() < s.stamps[s.slot]) return exact ? E_PENDING : S_FALSE;
     s.images[s.slot].clear();
 
+    s.set_text(static_cast<unsigned>(desc.Height));
     auto& io = ImGui::GetIO();
     const auto now = Clock::now();
     io.DisplaySize = ImVec2(float(desc.Width), float(desc.Height));

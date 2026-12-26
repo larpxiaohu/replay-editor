@@ -12,8 +12,16 @@ For a straight export, close the WAV file and pass its path as `replay::exportin
 
 The synthetic test in tests/audio_test.cpp exercises callback registration, session gating, timestamp slicing, ring expiry, interpolation and WAV I/O. It requires the v1 host header and the three src/audio translation units.
 
-## Project audio mixes
+## Project audio mixes and authored lanes
 
-Open **Projects → Project audio** to set game volume keys and add local WAV, MP3, FLAC or Ogg files. A key sets the gain at a project timestamp. Gain interpolates linearly and holds the nearest value outside the key range. Each music track has a project start, source offset, duration, two linear fades and a gain. Ducking lowers music when the post-volume game track is loud. Overlapping tracks add together and high gains can clip. Projects store paths, so moving music requires removing the old entry and adding the new path.
+Open **Projects → Project audio** to set game volume keys and author three independent audio lanes from local WAV, FLAC, MP3 or Ogg files (decoded to 48 kHz stereo PCM via the packaged FFmpeg libraries `libavformat`/`libavcodec`/`libswresample`):
 
-The project service supplies `Snapshot::projectAudio` and applies `Action::setProjectAudio` to the identified project's `audio` field. At export, copy that field to `Settings::audio` and use the timeline-rendered game WAV for `Settings::audioWav`. An empty game path supplies silence. FFmpeg mixes at 48 kHz stereo and trims the result to video duration. PNG exports write the mix to audio.wav.
+- **Score lane:** music cues placed on the project timeline with project start, source offset, duration, linear fade-in/fade-out and per-cue gain (0–400%).
+- **Ambience lane:** looping beds placed on the project timeline with loop start/end points (0 = full file length), linear loop-wrap crossfade, fade-in/fade-out and per-cue gain.
+- **Effects lane:** one-shot cues triggered at timeline times with source offset, optional duration (0 = full remaining file), fade-in/fade-out and per-cue gain.
+
+Each authored lane has its own lane gain (0–400%), mute, solo, lane fade-in/fade-out, and game-mix ducking (0–100%, attenuating the recorded game track while that lane is active). Soloing one or more authored lanes plays only the soloed lanes (silencing the game mix and non-soloed lanes). The v2 **Duck music during loud game audio** toggle attenuates the score lane when the post-volume game mix is loud. A game volume key sets the game gain at a project timestamp, interpolating linearly and holding the nearest value outside the key range. Overlapping cues add together and high gains clamp to 16-bit PCM. Projects store local drive paths, so moving an audio file requires updating its entry.
+
+Preview playback (`Preview::play(shared_mixer, seconds, speed)`) and export (`render_mix_wave`) both render through the shared `replay::audio::Mixer`. Cue envelopes, ambience loop/crossfade positions, one-shot offsets and the 10 ms fixed-point moving-RMS ducking window are evaluated deterministically from the timeline frame index, so seeking anywhere produces the exact same samples as playing continuously from the start—including across loop boundaries and one-shots that started before the seek point.
+
+The project service supplies `Snapshot::projectAudio` and applies `Action::setProjectAudio` to the identified project's `audio` field. At export, copy that field to `Settings::audio` and use the timeline-rendered game WAV for `Settings::audioWav`. An empty game path supplies silence. Export renders the mixed 48 kHz stereo PCM16 stream to exact video duration; PNG exports write the mix directly to `audio.wav`.

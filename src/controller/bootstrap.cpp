@@ -25,6 +25,15 @@ DWORD WINAPI start(void* module) {
                 if (!api->log) return;
                 constexpr char error[] = "Replay Editor callback registration failed";
                 api->log(error, sizeof(error)-1);
+            } else if (api->log) {
+                // For a report from a player: which of the two halves is at work.
+                auto get = reinterpret_cast<XiaohuGetModApi>(
+                    GetProcAddress(GetModuleHandleW(nullptr), "xiaohu_get_mod_api"));
+                constexpr char whole[] = "Replay Editor ready";
+                constexpr char part[] = "Replay Editor ready, without scenes: this host gives no API version 4 "
+                                        "(XIAOHU_CAMERA_SUITE=1 switches it on)";
+                if (get && get(4)) api->log(whole, sizeof(whole)-1);
+                else api->log(part, sizeof(part)-1);
             }
         }
     });

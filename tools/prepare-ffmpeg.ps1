@@ -2,8 +2,8 @@
 [CmdletBinding()]
 param([switch]$Plan)
 $ErrorActionPreference = 'Stop'
-$root = 'vcpkg'
-$build = 'build'
+$root = if ($env:REPLAY_VCPKG_ROOT) { $env:REPLAY_VCPKG_ROOT } else { Join-Path $PSScriptRoot '..\build\vcpkg' }
+$build = if ($env:REPLAY_THIRDPARTY_BUILD) { $env:REPLAY_THIRDPARTY_BUILD } else { Join-Path $PSScriptRoot '..\build\thirdparty' }
 $manifest = Join-Path $PSScriptRoot '..\dependencies\ffmpeg'
 $baseline = (Get-Content "$manifest\vcpkg.json" -Raw | ConvertFrom-Json).'builtin-baseline'
 

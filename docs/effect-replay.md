@@ -14,7 +14,7 @@ The current mod host exposes the rendered back buffer and game-clock controls. I
 
 ## Reproducible static evidence
 
-Scanned the cached retail PE at %LOCALAPPDATA%\victory\cache/images/xiaohu-image-b99f876b74d4a77f.dll without loading it. Extract printable ASCII runs of at least four bytes and compare case-insensitively. Counts were particle 7, explosion 3, debris 0, decal 21, fire 31, emitter 4 and randomseed 0. The search misses hashed identifiers, wide strings and unnamed state. To verify a locator, find the NUL-terminated literal and convert its file offset using the containing PE section's VirtualAddress + offset - PointerToRawData.
+Scanned the layer's own cached image of the title without loading it. Extract printable ASCII runs of at least four bytes and compare case-insensitively. Counts were particle 7, explosion 3, debris 0, decal 21, fire 31, emitter 4 and randomseed 0. The search misses hashed identifiers, wide strings and unnamed state. To verify a locator, find the NUL-terminated literal and convert its file offset using the containing PE section's VirtualAddress + offset - PointerToRawData.
 
 | Literal | String RVA |
 |---|---|
@@ -26,7 +26,7 @@ Scanned the cached retail PE at %LOCALAPPDATA%\victory\cache/images/xiaohu-image
 | alphaOit_fire_draw | 0x677932a |
 | EMITTER_INSTANCE_SETTINGS_LIST | 0x67867a8 |
 
-These addresses locate text only. Effect handles, spawn entry points, seed fields and coherent sampling boundaries remain unidentified. The emitter settings label has no proven relationship to the particle simulation. Evidence also comes from notes/p-shaders.md (rows for hashes 2561af9577c47289 and 1d434307d981352a), re-entities-world.md, re-playback.md and <local>\wt-p-re-hostapi/include/xiaohu_mod_api.h. Reference particle replay tests at Redemption Editor revision 201910a describe behavior for another title.
+These addresses locate text only. Effect handles, spawn entry points, seed fields and coherent sampling boundaries remain unidentified. The emitter settings label has no proven relationship to the particle simulation. Evidence also comes from p-shaders.md (rows for hashes 2561af9577c47289 and 1d434307d981352a), re-entities-world.md, re-playback.md and xiaohu_mod_api.h. Reference particle replay tests at Redemption Editor revision 201910a describe behavior for another title.
 
 ## Acceptance for a future scene backend
 

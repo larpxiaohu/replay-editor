@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ReplayEditor VERSION 0.1.0 LANGUAGES CXX)
+project(ReplayEditor VERSION 0.9.0 LANGUAGES CXX)
 
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "ReplayEditor requires a 64-bit Windows toolchain")
@@ -15,7 +15,7 @@ add_library(ReplayEditor SHARED ${editor_sources})
 target_compile_features(ReplayEditor PRIVATE cxx_std_17)
 target_compile_definitions(ReplayEditor PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 target_include_directories(ReplayEditor PRIVATE include src)
-target_link_libraries(ReplayEditor PRIVATE d3d12 dxgi dxguid d3dcompiler)
+target_link_libraries(ReplayEditor PRIVATE d3d12 dxgi dxguid d3dcompiler windowscodecs ole32 shell32)
 set_target_properties(ReplayEditor PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/mods")
 install(TARGETS ReplayEditor RUNTIME DESTINATION mods)
 set(replay_notices LICENSE NOTICE.md THIRD_PARTY_NOTICES.md licenses/FreeCamera.md third_party/imgui/LICENSE.txt)
@@ -56,6 +56,8 @@ if(MSVC)
     # PCM decoding reads host memory under the capture mutex. Unwind its lock
     # when the outer mixer callback catches an access violation.
     set_property(SOURCE src/audio/audio.cpp APPEND PROPERTY COMPILE_OPTIONS /EHa)
+    # The camera callback holds locks that Present also takes. Same reason.
+    set_property(SOURCE src/controller/frozen_camera.cpp APPEND PROPERTY COMPILE_OPTIONS /EHa)
     target_compile_options(ReplayEditor PRIVATE /utf-8)
 endif()
 if(IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/editor/lang")

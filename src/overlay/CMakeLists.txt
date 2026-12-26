@@ -3,11 +3,11 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     project(replay_overlay LANGUAGES CXX)
 endif()
 set(imgui_dir "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/imgui")
-add_library(replay_overlay STATIC overlay.cpp composition.cpp
+add_library(replay_overlay STATIC overlay.cpp composition.cpp fonts.cpp pipelines.cpp
     "${imgui_dir}/imgui.cpp" "${imgui_dir}/imgui_draw.cpp"
     "${imgui_dir}/imgui_tables.cpp" "${imgui_dir}/imgui_widgets.cpp"
     "${imgui_dir}/backends/imgui_impl_dx12.cpp")
-target_include_directories(replay_overlay PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" "${imgui_dir}")
+target_include_directories(replay_overlay PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../../include" "${imgui_dir}")
 target_compile_features(replay_overlay PUBLIC cxx_std_17)
 target_link_libraries(replay_overlay PUBLIC d3d12 dxgi d3dcompiler)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)

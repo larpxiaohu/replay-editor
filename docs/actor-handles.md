@@ -2,7 +2,7 @@
 
 ## What failed
 
-The historical polling code submitted an asynchronous clone, saw the promise complete and then read two words as a script handle. The completed state predicted neither a valid handle nor absence of a clone. These are observations from archived logs under <local>\post/runs, inspected offline.
+The historical polling code submitted an asynchronous clone, saw the promise complete and then read two words as a script handle. The completed state predicted neither a valid handle nor absence of a clone. These are observations from archived logs under runs, inspected offline.
 
 | Run and log line | Frame | Second word | Existence check |
 | --- | ---: | --- | --- |
@@ -16,7 +16,7 @@ All three completions took six frames. In r2 and proof the logged class metadata
 
 * The managed promise represents a queued operation. Its root follows relocation until released. It does not own the resulting actor. The coop-ghost static analysis associates creation and deletion with the active script handler.
 * The script entity reference consists of two 64-bit words validated together by the title. A positive existence check alone establishes neither type nor replay ownership. The archived runs do not establish a conversion between this pair and the pool slot.
-* The ped-pool analysis in ./docs/ped-capture.md identifies the pool by both its initializer and its CPed destructor. The initializer sets the slot stride and capacity. A flag entry tracks each slot. The resolver checks occupancy and generation before computing the slot address. Release increments a ten-bit generation and returns the slot to the free list. A slot address can recur immediately and its generation can eventually wrap. The checked archived dumps omit the pool root. None identifies the failed clones' slots.
+* The ped-pool analysis in ped-capture.md identifies the pool by both its initializer and its CPed destructor. The initializer sets the slot stride and capacity. A flag entry tracks each slot. The resolver checks occupancy and generation before computing the slot address. Release increments a ten-bit generation and returns the slot to the free list. A slot address can recur immediately and its generation can eventually wrap. The checked archived dumps omit the pool root. None identifies the failed clones' slots.
 
 ## Clone and dispose contract
 

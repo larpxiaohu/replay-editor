@@ -1,5 +1,32 @@
 # Recording cost envelope
 
+## How it works now
+
+- The host's scene callback copies flat arrays into a reused buffer. The Present thread passes a pointer on. A worker below normal priority turns samples into finished two-second blocks and is the only one that allocates or compresses. The Present thread takes no lock the worker holds.
+- A full queue loses samples, never a frame of the game. When the record would outgrow its share of memory the detail goes first: 15 samples a second, then skeletons only for the player and the eight nearest actors, then the three nearest and near props at 10 a second. Old pictures are thinned out to one a second. Only then does the window get shorter. A block keeps one level from start to end.
+- The memory limit covers scene, pictures and sound. Automatic: 128 MB below 11 GB of RAM, 256 MB below 20 GB, else 400 MB. With less than 1.6 GB free it halves, below 800 MB it goes to a quarter, and it returns a step at a time after 20 s with room.
+- Saving gathers pointers and writes the file as a stream at background priority. A manual take is appended to `Take-*.vtake` files beside the clips about every four seconds and flushed. After the stop it becomes clips of about two minutes or 256 MB, tied together by a project. A journal left by a game that ended is turned into clips at the next start.
+- A load ends a manual take at the last sample before it. A pause does not. A load is a second without samples or without a player after which fewer than one actor in ten is still there.
+- The rolling record is off until the player switches it on (`bufferSeconds`, 0 to 600). While nothing is recorded and the editor is closed the host is asked to stop gathering scenes.
+
+## Measured
+
+`recording_bench` on a Ryzen 7 9800X3D, made-up scenes, other work running beside it on both sides. One sample every 33 ms.
+
+| | Before | Now |
+|---|---:|---:|
+| Present thread per sample, 136 actors with 6,157 joints | 630 us | 1.6 us |
+| Present thread per sample, 244 actors with 16,340 joints | 1,775 us | 1.8 us |
+| Script thread per sample (copy of the host's snapshot) | 223 / 615 us | 25 / 50 us |
+| Present thread when the player saves | 30 to 70 ms | 1 us |
+| A 60 s window holds, street / crowd | 23.6 / 9.5 s | 60 / 60 s |
+| A manual take ended by itself after | 36 / 14.6 s | - |
+| Worker | - | 4 to 5 % of one core |
+
+Pictures are not in this table: the copy on the card, the read back and the hardware encoder need a run in the game.
+
+The sections below are the original plan.
+
 Sizing proposal for a 60 s local single-player ring at 60 Presents/s. Rates below are decimal MB/minute of retained payload. CPU figures are engineering allocations, not observed timings. The benchmark hold remains in effect.
 
 | Track | Example population and sample rate | MB/min |

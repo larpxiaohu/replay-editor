@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "overlay.h"
+#include "replay/visible_part.hpp"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -11,13 +12,19 @@ struct TextCue {
     uint64_t begin_us{}, end_us{}, fade_in_us{}, fade_out_us{};
     std::string text; // UTF-8, including newlines
     int font{}; // index returned by Overlay::add_font, or 0 for default
-    float x{}, y{}; // top-left relative to the output rectangle
+    float x{}, y{}; // anchor relative to the output rectangle
     float height = 0.05f; // font size relative to output height
     uint32_t rgba = 0xffffffff; // R in least significant byte
     uint32_t card_rgba{}; // optional full-screen title card behind the text
+    uint8_t align{}; // 0=left, 1=center, 2=right
+    bool shadow{}; // optional drop shadow behind glyphs
 };
 
-enum class TransitionKind { ToBlack, FromBlack, ToWhite, FromWhite, Dissolve };
+enum class TransitionKind {
+    ToBlack, FromBlack, ToWhite, FromWhite, Dissolve,
+    DipToBlack, DipToWhite, WipeLeft, WipeRight, WipeUp, WipeDown,
+    IrisIn, IrisOut, LetterboxIn
+};
 struct Transition {
     TransitionKind kind{};
     uint64_t begin_us{}, end_us{}; // both endpoints sampled; end must exceed begin
@@ -25,6 +32,7 @@ struct Transition {
 struct Composition {
     std::vector<TextCue> text;
     std::vector<Transition> transitions; // at most one active at each sample
+    Visible visible;                     // texts stay inside
 };
 struct IncomingPicture {
     // Opaque SDR sRGB-encoded pixels in a plain UNORM SRV, on the frame device.

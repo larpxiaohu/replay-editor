@@ -93,8 +93,10 @@ struct Fixture {
         negotiated(&p);
         HRESULT hr = host.last_result();
         // A format change can skip until the previous list's queue marker retires.
-        if (hr == S_FALSE) {
+        // The first of a format or size is made on another thread meanwhile.
+        for (int i = 0; hr == S_FALSE && i < 4000; ++i) {
             sync();
+            Sleep(5);
             negotiated(&p);
             hr = host.last_result();
         }

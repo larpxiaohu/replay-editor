@@ -42,6 +42,17 @@ int main() {
         if (ev.Type == ImGuiInputEventType_Text) unicode = ev.Text.Char != 0;
     }
     assert(mouse && button && unicode);
+    // The answer tells the host that a window is open, not only that it was taken.
+    assert(send(WM_CHAR, 'a') == 2);
+    OwnPointer pointer;
+    pointer.move(5, 5, 0, 0);
+    assert(pointer.x < 0); // no picture yet
+    pointer.move(10, -20, 3440, 1440);
+    assert(pointer.x == 1730 && pointer.y == 700); // from the middle
+    pointer.move(9000, -9000, 3440, 1440);
+    assert(pointer.x == 3439 && pointer.y == 0);
+    pointer.move(-1, 0, 1280, 720); // the picture became smaller
+    assert(pointer.x == 639 && pointer.y == 360);
     XiaohuInput pad{2, 0, 0, 0, 0, nullptr};
     assert(callback(&pad));
     input.set_context({false, false});

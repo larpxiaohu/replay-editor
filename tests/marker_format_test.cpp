@@ -69,9 +69,9 @@ int main() {
     }
     auto& track = clip.edits.back();
     const auto saved = track.payload;
-    track.version = 2;
+    track.version = 4;
     assert(!read_marker_path(clip, loaded, error) && !write_marker_path(clip, path, error));
-    assert(track.payload == saved && track.version == 2);
+    assert(track.payload == saved && track.version == 4);
     track.version = 1;
     for (auto offset : {0, 19+16, 19+17, 19+18}) {
         track.payload = saved;
@@ -88,4 +88,28 @@ int main() {
     track.payload = saved;
     path.markers.back().speedPercent = std::numeric_limits<float>::quiet_NaN();
     assert(!write_marker_path(clip, path, error) && track.payload == saved);
+    // Film keys need v3. Every field survives; paths without one keep the old version.
+    path.markers.back().speedPercent = 57;
+    path.markers.back().shakeSeed = 9;
+    auto& third = path.markers[2];
+    third.blend = ui::Blend::film;
+    ui::FilmKey key;
+    key.slow = .25f; key.constantSpeed = key.dollyZoom = key.keepClear = true; key.rampSpeed = false;
+    key.handles = ui::HandleMode::broken; key.turn = ui::FollowTurn::heading;
+    key.handleIn[1] = -2; key.handleOut[2] = 3.5f;
+    key.followSmooth = .2f; key.aimLead = .3f; key.aimLag = .4f; key.aimHeight = .5f;
+    key.focusOn = {77, 88};
+    third.film = key;
+    assert(write_marker_path(clip, path, error) && clip.edits.back().version == 3);
+    assert(read_marker_path(clip, loaded, error) && loaded);
+    assert(loaded->markers[2].blend == ui::Blend::film && !loaded->markers[1].film);
+    assert(loaded->markers.back().shakeSeed == 9);
+    const auto& back = *loaded->markers[2].film;
+    assert(back.slow == key.slow && back.constantSpeed && !back.realTime && back.dollyZoom && !back.rampSpeed);
+    assert(back.keepClear && back.handles == key.handles && back.turn == key.turn);
+    assert(back.handleIn[1] == -2 && back.handleOut[2] == 3.5f && back.followSmooth == .2f);
+    assert(back.aimLead == .3f && back.aimLag == .4f && back.aimHeight == .5f);
+    assert(back.focusOn.entity == 77 && back.focusOn.bone == 88);
+    clip.edits.back().payload.pop_back();
+    assert(!read_marker_path(clip, loaded, error));
 }

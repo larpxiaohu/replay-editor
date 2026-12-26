@@ -1,91 +1,70 @@
-# Replay Editor 0.1.0
+# Replay Editor 0.9
 
-Record a local single-player session under Xiaohu, reopen the clip at its recorded viewpoint, edit a project and export a movie. This first-playable candidate passed offline installed-DLL tests. Its first live game run is pending. [Verification record](STATUS.md) · [Known limits](KNOWN-LIMITS.md)
+> **Test version, source only.** This editor needs the camera interface of Xiaohu 3.9, which is not released yet. It does nothing useful with Xiaohu 3.8.1 or older. When 3.9 comes out, the editor is part of it and is switched on in the launcher.
+>
+> **Keep a copy of your saves** before you try a build of your own. What does not work yet stands in [Known limits](KNOWN-LIMITS.md) and in the [changelog](CHANGELOG.md).
+
+Record local single-player sessions under Xiaohu, reopen clips in recorded-view playback or **3D Replay** (alternate-angle scene replay on v4 hosts), fly a live **Frozen Shot** bullet-time camera, assemble multi-clip projects with camera markers, filters, styled titles, transitions, and multi-lane audio, and export directly to hardware-accelerated MP4/MOV/MKV/PNG or lossless PNG stills.
+
+See [Feature parity](docs/PARITY.md) · [Known limits](KNOWN-LIMITS.md) · [Export settings & FFmpeg](docs/EXPORT.md)
 
 ## Install the mod
 
-1. Close Xiaohu. Use a host build with the replay editor API and enable **Load mods** in the launcher.
-2. Copy the contents of the staged `mods\` directory into `mods\` beside the Xiaohu executable. Keep `ReplayEditor.dll` at its root and preserve companion files and subdirectories. Alternatively, install under `%LOCALAPPDATA%\victory\mods\`. Use one location so the loader finds a single copy.
-3. In PowerShell, set `$env:XIAOHU_MOD_HOST_API = '1'` and start Xiaohu from that session. Open a **local single-player** save. The host must confirm the session before recording can begin. Unknown and online sessions are ineligible.
-4. Press **F2** to open the editor. If it fails to open, check the host build, the loader switch and whether `XIAOHU_NO_MODS` or `VICTORY_NO_MODS` disables loading.
+A release of Xiaohu has the editor in its folder `camera-suite`:
 
-For receipt-based installation and removal, see the [installer guide](tools/INSTALL.md).
+1. Open the launcher, page **Mods**, and switch **Camera suite** on. The first time it also fetches FFmpeg (105 MB).
+2. Press PLAY and open a **story mode** save.
+3. Press **F2** to open the editor (or **F1** inside the editor for the full controls & gamepad reference).
 
-## Record and edit
+The same switch is in Xiaohu's F1 menu and is `XIAOHU_CAMERA_SUITE=1` in `victory-settings.txt`. **Remove** on the launcher's page takes the editor and FFmpeg out and leaves your recordings. How that folder is made: `tools/stage-suite.ps1`. To try a build of your own from a `mods` folder, see the [installer guide](tools/INSTALL.md).
+
+## Key features
+
+- **Capture & Clip Gallery:** manual takes of any length (**F4**) and a rolling buffer of up to 10 minutes (**Shift+F4**, off until switched on in Replay Settings), capturing picture tracks (H.264/BC1/HDR), game audio PCM, and 3D `ETRK` v2/v3 entity/skeleton tracks. Browse clips with thumbnails, favourites, archive, sort/filter, 3D badge, and **Set Thumbnail** from any playhead frame.
+- **3D Replay & Scene Actors:** Re-enter saved 3D scenes on v4 hosts, fly freely, orbit/follow/look-at any recorded actor or bone from the **Scene Actors** panel, save full-resolution **3D Replay PNG stills** (**P** or **Save 3D Still**), and export 3D clips or mixed 3D + picture projects.
+- **Frozen Shot (Bullet-Time Free Camera):** Press **Ctrl+F2** in-game to freeze time, fly freely, place dolly waypoints, preview, capture stills, or export dolly shots using your chosen codec/container — with full keyboard and gamepad support (`Pad B` remove last waypoint, `Pad Y` save still, `Pad Back` toggle banner, D-pad Up/Down FOV).
+- **Camera Markers & 14 Shake Presets:** Keyframe camera modes (Recorded, Free, Front/Back/Side/Top, Look At, Attached), blends (Cut, Linear, Smooth, Spline, Ease, Dolly), per-marker speed (5%–200%), FOV, focus/DoF, and **14 deterministic shake presets** (including damped one-shot Gunshot and Explosion) with Copy/Paste/Duplicate (`Ctrl+C`/`Ctrl+V`) and 64-step **Undo/Redo** (`Ctrl+Z`/`Ctrl+Y`).
+- **12 Colour Looks & Fine Grading:** Original, Warm, Cool, Noir, Vintage, High Contrast, Sepia, Bleach Bypass, Teal & Orange, Vivid, Matte, and Western, plus Intensity, Saturation, Contrast, Brightness, and Vignette — applied identically to picture exports, 3D Replay exports, mixed exports, Frozen Shot exports, and PNG stills.
+- **Styled Titles & 14 Transitions:** Timed titles/captions with position presets, X/Y, font size, alignment, text & card colours, drop shadow, and fade-in/out ms (`OVLY` v2), plus 14 transitions (Black/White fades, Dissolve, Dip to Black/White, Wipes L/R/U/D, Iris In/Out, Cinematic Bars).
+- **Multi-Lane Audio:** Game PCM plus Score, looping Ambience (loop points + crossfade), and one-shot Effects tracks (local WAV/FLAC/MP3/OGG via FFmpeg) with per-lane gain, mute/solo, fades, and game-audio ducking.
+- **Flexible Export Pipeline:** H.264 / HEVC / AV1 (NVENC, AMF, QSV, CPU) `.mp4` with `+faststart`, ProRes / DNxHR `.mov`, lossless FFV1 `.mkv`, PNG sequence, and HDR10 HEVC/AV1 — plus Resolution/FPS Presets, Quality (Low/Medium/High/Ultra), Motion Blur (Off / 90° / 180° / 270° / 360°), Cinematic Letterbox (2.39:1 / 2.00:1 / 1.85:1), Film Grain, and FFMETADATA1 Chapter Markers.
+- **Finished Movies, Live Settings & 14 Languages:** Browse, preview, open folder, or delete exports from **Finished Movies**. Change language (14 catalogs), shortcuts, export defaults, UI scale (80%–125%), or REC indicator mode in **Replay Settings** and apply live with restart persistence. Full keyboard + **gamepad navigation** across every panel and modal, plus a context-aware **F1 Help / Controls** overlay.
+
+## Default shortcuts
 
 | Shortcut | Default command |
 | --- | --- |
-| Shift+F4 | Save the last 60 seconds from the rolling buffer, or the available history if shorter. |
+| Shift+F4 | Save what the rolling buffer holds (switch it on in Replay Settings first). |
 | F4 | Start or stop a manual recording. |
-| F11 | Toggle the live free camera when camera control is available. |
-| Ctrl+E | Request export of the active project, falling back to the active clip. |
-| F2 | Toggle the editor. |
-| F1 / F7 | Toggle help / stop playback. |
+| Ctrl+F2 | Stop time and fly the camera (Frozen Shot). |
+| F2 | Toggle the editor window. |
+| Ctrl+Shift+E | Export the active project, falling back to the active clip. |
+| P | Save a lossless PNG still (clip, project, live 3D Replay, or Frozen Shot). |
+| F1 | Toggle the context-aware Controls & Help overlay. |
+| F7 | Stop playback or cancel an active export. |
 | K | Play or pause. |
-| Comma / period | Step one frame backward / forward. |
-| Left / right bracket | Decrease / increase playback speed. |
-| H | Hide the interface. |
+| Comma / Period | Step one frame backward / forward. |
+| `[` / `]` | Decrease / increase playback speed. |
+| Ctrl+Z / Ctrl+Y | Undo / redo timeline and marker edits. |
+| Ctrl+C / Ctrl+V | Copy / paste selected camera marker settings. |
+| H | Hide or show the editor interface. |
 
-F2, F4, Shift+F4 and F11 are global bindings. The remaining commands require the editor to be open.
-
-1. **Record.** Press **Shift+F4** after the action to save the available rolling history, up to 60 seconds. For a manual take, press **F4** before the action and **F4** again to finish.
-2. **Reopen.** Press **F2**, open the gallery and choose the saved clip. Press **K** to play or pause. Scrub or step through the timeline to find the cut.
-3. **Edit.** Create a project, add the clip, then trim, split or reorder its segments. Add a marker to a segment, place timed text or a fade, or add a local music file in the project mix. Save the project and reopen it to check the edits. Find your clips and projects under `%LOCALAPPDATA%\ReplayEditor\clips` and `%LOCALAPPDATA%\ReplayEditor\projects`.
-4. **Export.** Choose **Export preset** on the Home screen. With the editor open, press **Ctrl+E** for the active project or clip. Follow the progress window. Find the finished output under `%LOCALAPPDATA%\ReplayEditor\exports`. For an archive copy choose lossless FFV1. The HD presets produce H.264 MP4. [Export settings and FFmpeg setup](docs/EXPORT.md)
-
-Picture playback shows the recorded viewpoint. Camera markers store and evaluate a shot plan. Rendering a saved scene from a new angle is still in development. [Feature status](docs/PARITY.md) · [Changes in 0.1.0](CHANGELOG.md)
+F2, F4, Shift+F4, and Ctrl+F2 are global bindings, chosen so that none of them is one of Xiaohu's own keys. On a controller, View + Y opens the editor and View + X records. While flying in a clip: M (A) sets a camera key, Left / Right (D-pad) move one second in time, V (X) plays the shot, Ctrl+Z (B) takes the last change back, F2 (View) returns to the editor. Every key can be changed under Replay Settings; the remaining commands apply while the editor (or 3D Replay / Frozen Shot) is active.
 
 ## Credits and license
 
-The port derives from Redemption Editor and uses GPL-3.0. See the [project notice](NOTICE.md), [license](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md).
+Derived from Redemption Editor under GPL-3.0. See [NOTICE.md](NOTICE.md), [LICENSE](LICENSE), and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Build on Windows x64
 
-Install the Visual Studio C++ x64 toolchain, Windows SDK and Visual Studio CMake tools
-(CMake 3.20+ with Ninja). From the repository root in PowerShell run:
+Install Visual Studio C++ x64 build tools, Windows SDK, and CMake 3.20+ with Ninja. The build goes to `build`, or to the folder in `REPLAY_BUILD_ROOT`:
 
 ```powershell
 .\tools\build.cmd
 ```
 
-The script configures a Release build, builds the DLL, runs the standalone load smoke
-test, and runs CTest. Output is `build`.
-The smoke test loads that DLL in its own process, calls its build-version export,
-and unloads it. It can run without a game, GPU session or enabled host API. The
-`mods` directory also holds the language catalogs when that module is present.
-Copy the contents of that directory to the layer's mod directory.
+With an x64 Developer Prompt, configure with `-DBUILD_TESTING=ON` and supply `REPLAY_PICTURE_FFMPEG_SDK`, `REPLAY_FFMPEG_DIR`, `REPLAY_TEST_FFMPEG`, and `REPLAY_TEST_FFPROBE` to run the full offline CTest suite (`cmake --build <build-dir>` then `ctest --test-dir <build-dir> --output-on-failure`). Stage a distribution with:
 
-With an x64 Developer Prompt, the equivalent CMake targets are `ReplayEditor`
-and `smoke`. Use an out-of-source Ninja build and keep its binary directory,
-`TEMP` and `TMP` on E:. To stage a distribution under another E: directory,
-use `cmake --install build --prefix build`.
-
-### Full offline test suite
-
-Configure with `BUILD_TESTING=ON` and supply these CMake cache entries:
-
-| Entry | Input | Coverage |
-| --- | --- | --- |
-| `REPLAY_TEST_TITLE` | Path to the offline title PE fixture | Ped and vehicle readers read the file without launching it. |
-| `REPLAY_PICTURE_FFMPEG_SDK`, `REPLAY_FFMPEG_DIR` | FFmpeg development prefix and matching shared DLL directory | Registers `picture_codec_runtime`. A separate build without codec headers exercises `picture_no_encoder`. |
-| `REPLAY_TEST_FFMPEG`, `REPLAY_TEST_FFPROBE` | Paths to the FFmpeg and ffprobe executables | Enables the offline export and media verification fixtures. |
-
-Build all targets with `cmake --build <build-dir>` and run
-`ctest --test-dir <build-dir> --output-on-failure`. For hardware coverage, check
-`Testing/Temporary/LastTest.log` for `Hardware encode and independent decode passed`.
-The codec fixture also reports success when the hardware encoder is unavailable.
-
-### Dependencies and export tools
-
-The core DLL uses the Windows SDK. The overlay builds its vendored Dear ImGui core
-and DX12 backend. FFmpeg is a separate x64 executable chosen by the exporter.
-Install FFmpeg at `mods/ReplayEditor/ffmpeg/ffmpeg.exe`, or supply an absolute executable path to the exporter. Keep any companion DLLs beside the executable.
-Run `ffmpeg.exe -encoders` from that directory to inspect the codecs in that build.
-Hardware encoding also requires a compatible driver and GPU.
-
-The default build has no vcpkg restore step. If adding a vcpkg dependency, keep the
-pinned vcpkg checkout under `<local>\tools\vcpkg`, with downloads, buildtrees,
-packages and installed triplets on E:. The build script sets a binary cache under
-the build directory. Pass `-DCMAKE_TOOLCHAIN_FILE=<local>\tools/vcpkg/scripts/buildsystems/vcpkg.cmake`
-to the build script on the first configure of a fresh build tree. Record the vcpkg
-baseline and selected features when adding the dependency.
+```powershell
+cmake --install <build-dir> --prefix <build-dir>\stage
+```

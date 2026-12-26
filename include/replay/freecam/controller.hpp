@@ -66,6 +66,29 @@ public:
         return active_;
     }
 
+    void offset(const std::array<float,4>& delta) {
+        const auto p = state_.position;
+        auto rotation = state_.rotation;
+        rotation.z = std::remainder(rotation.z + delta[3], 360.f);
+        state_.SetView({p.x+delta[0], p.y+delta[1], p.z+delta[2]}, rotation, state_.fov);
+    }
+
+    void look(float deltaYawDegrees, float deltaPitchDegrees) {
+        auto rotation = state_.rotation;
+        rotation.z = std::remainder(rotation.z + deltaYawDegrees, 360.f);
+        rotation.x = std::clamp(rotation.x + deltaPitchDegrees, -89.f, 89.f);
+        state_.SetView(state_.position, rotation, state_.fov);
+    }
+
+    void set_fov(float fovDegrees) {
+        if (!std::isfinite(fovDegrees)) return;
+        state_.fov = std::clamp(fovDegrees, kMarkerFovMin, kMarkerFovMax);
+        state_.fovRate = 0.f;
+    }
+
+    float fov() const { return state_.fov; }
+    const State& state() const { return state_; }
+
     static Vec3 angles(const camera::Pose& pose) {
         constexpr float degrees = 57.295779513f;
         const auto& b = pose.back;

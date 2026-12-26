@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "codec.hpp"
 #ifdef REPLAY_PICTURE_AVCODEC
+#include "replay/fault_guard.hpp"
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include <thread>
+#include <utility>
 #include <windows.h>
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -79,7 +82,8 @@ struct Api {
     }
 };
 Api &api() {
-    static Api a;
+    // Kept until the process ends: freeing libraries while Windows unloads us can hang the exit.
+    static Api& a = *new Api;
     return a;
 }
 struct Codec {
@@ -124,11 +128,23 @@ bool independent(const uint8_t *data, int size) {
     return false;
 }
 bool validSize(unsigned w, unsigned h) {
-    return w && h && w <= 16384 && h <= 16384 && uint64_t(w) * h <= 1920ull * 1080;
+    return w && h && w <= max_dimension && h <= max_dimension && uint64_t(w) * h <= max_pixels;
 }
 } // namespace
 struct HardwareEncoder::State {
     Codec io;
+    bool amd{};
+    ~State() {
+        // AMD's driver now and then never returns from closing its encoder. Whoever waits
+        // for it takes no more pictures, so it is closed where nobody waits.
+        if (!amd || !io.ctx) return;
+        auto* ctx = std::exchange(io.ctx, nullptr);
+        try {
+            std::thread([ctx]() mutable {
+                safety::attempt([&] { api().avcodec_free_context(&ctx); });
+            }).detach();
+        } catch (const std::exception&) { /* No thread to be had: it stays open. */ }
+    }
     bool start(const char *encoder, unsigned w, unsigned h, bool bgra) {
         auto &a = api();
         auto codec = a.avcodec_find_encoder_by_name(encoder);
@@ -153,6 +169,7 @@ struct HardwareEncoder::State {
             opt("zerolatency", "1");
             opt("delay", "0");
         } else if (!std::strcmp(encoder, "h264_amf")) {
+            amd = true;
             opt("usage", "ultralowlatency");
             opt("latency", "1");
             opt("async_depth", "1");
@@ -194,6 +211,8 @@ struct HardwareEncoder::State {
 };
 HardwareEncoder::HardwareEncoder() = default;
 HardwareEncoder::~HardwareEncoder() = default;
+void HardwareEncoder::close() { state_.reset(); }
+void HardwareEncoder::abandon() { (void)state_.release(); }
 Bytes HardwareEncoder::encode(const Bytes &rgb, unsigned w, unsigned h, bool bgra) {
     if (!validSize(w, h) || (w & 1) || (h & 1) || rgb.size() != size_t(w) * h * 4 || !api().ready)
         return {};
@@ -223,7 +242,9 @@ Bytes decodeH264(const Bytes &bytes, unsigned w, unsigned h) {
     if (!io.allocate(codec))
         return {};
     io.ctx->thread_count = 1;
-    io.ctx->max_pixels = ((w + 15u) & ~15u) * uint64_t((h + 15u) & ~15u);
+    // Hardware H.264 encoders (e.g. NVENC at 3440x1440 -> coded 3456x1440) and
+    // FFmpeg SIMD buffer alignment pad coded dimensions beyond 16-pixel macroblocks.
+    io.ctx->max_pixels = ((w + 127u) & ~127u) * uint64_t((h + 127u) & ~127u);
     if (a.avcodec_open2(io.ctx, codec, nullptr) < 0 || a.av_new_packet(io.packet, int(bytes.size())) < 0)
         return {};
     std::memcpy(io.packet->data, bytes.data(), bytes.size());
@@ -250,6 +271,8 @@ namespace replay::picture {
 struct HardwareEncoder::State {};
 HardwareEncoder::HardwareEncoder() = default;
 HardwareEncoder::~HardwareEncoder() = default;
+void HardwareEncoder::close() { state_.reset(); }
+void HardwareEncoder::abandon() { (void)state_.release(); }
 Bytes HardwareEncoder::encode(const Bytes &, unsigned, unsigned, bool) { return {}; }
 Bytes decodeH264(const Bytes &, unsigned, unsigned) { return {}; }
 } // namespace replay::picture

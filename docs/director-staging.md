@@ -1,5 +1,23 @@
 # Director staging on Xbox Series retail 1.0.2.1
 
+**Status (Wave 4, Mod API v4).** Director staging is now implemented on the editor side on top of the host Mod API v4 scene theatre (`XIAOHU_MOD_HOST_API=1`, `XIAOHU_EDITOR_SCENE=1`, plus optional `XIAOHU_EDITOR_SCENE_POSE=1`, `XIAOHU_EDITOR_SCENE_THEATRE=1`, and `XIAOHU_EDITOR_TITLE_CAMERA=1`), while keeping full offline draft authoring and `.vdir` scene save/load when v4 staging is unavailable.
+
+## Implemented capabilities (editor side)
+
+- **Cast catalogue & validation (`include/replay/director.hpp`, `src/director/director.cpp`)**: Player Clone (`XIAOHU_PUPPET_DESC_CLONE_PLAYER`), unique ped/vehicle models extracted from recorded `ETRK v2/v3` clips and live `on_scene_capture` snapshots, plus user-entered 64-bit model hashes validated against the host via disposable hidden probe puppets (`DirectorRuntime::start_model_validation`).
+- **Placement, heading & appearance**: Free-camera placement (`camera_placement_position`, `camera_facing_heading_degrees`), direct XYZ/heading controls matching title basis convention (`heading 0 = +Y`), ped outfits (`XIAOHU_PUPPET_DESC_APPLY_OUTFIT` / `puppet_set_appearance`), vehicle paint/dirt appearance, and ped vehicle seating.
+- **Poses from recorded clip frames**: `capture_pose_from_frame` extracts normalized `XiaohuBoneQts` skeleton slices (preserving `DUAL_BANK` / `ACCUM_ONLY` / `AUTO` flags) from any open clip's `ETRK` frame and injects them via `scene_apply_frame` (`XIAOHU_SCENE_POSE_OVERRIDE`).
+- **Weather, time of day & world theatre**: Observed/recorded/custom weather hash selection and transition blend (`weather_from`, `weather_to`, `weather_blend`), hour/minute calendar override (`calendar[8]`), and configurable theatre isolation (`PAUSE_SCRIPTS`, `ZERO_DENSITY`, `SUPPRESS_SPAWNS`, `FREEZE_AMBIENT`, `HIDE_PLAYER`, always with `SAVE_GATE`).
+- **Rehearse, Action, Cut & reversible Teardown (`include/replay/director_runtime.hpp`, `src/director/director_runtime.cpp`, `src/controller/director_controller.cpp`)**:
+  - **Rehearse** acquires a save-gated v4 scene lease and live-syncs actors, poses, appearances, weather, and time on every Present tick.
+  - **Action / Cut** records a manual take (`Recorder` + `picture::Track`) while the director scene stays staged, saving the take into the Clip Gallery.
+  - **Teardown** (and automatic epoch-loss/unload cleanup) stops active recording, releases free camera, restores the pre-rehearsal calendar snapshot, destroys all host puppets, and calls `scene_exit` so weather, clock, ambient actors, live player, scripts, and save gate return to normal.
+- **Persistence & scripted verification**: Atomic `.vdir` scene save/load/list/delete under `<root>/director/` and `director ...` verbs in `REPLAY_EDITOR_TEST_SCRIPT`.
+
+## Historical Wave 1 baseline assessment
+
+Below is the original Wave 1 static assessment kept for reference:
+
 **Decision. No-go for applying a scene to the live title. Go for authoring a shot list offline.** A scene draft can store an actor description, requested local time, weather description and location bookmark. Mark them as requested settings. Opening a draft should never move the player or alter the world. Recorded pictures can illustrate the original shot from its captured viewpoint.
 
 ## What the layer can provide

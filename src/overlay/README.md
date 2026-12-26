@@ -6,11 +6,19 @@ Return an empty `Ui` from the prepare callback to hide the overlay. For a visibl
 
 API v1 exposes only a DXGI format. Its adapter accepts RGBA8/BGRA8 as SDR. For RGB10A2 and RGBA16F, supply the active colour space via host_frame or the prepare callback. Missing or unsupported values skip drawing. UI white is 203 cd/m². scRGB uses native linear blending. On SDR and HDR10 surfaces the renderer paints a transparent scRGB layer, decodes the scene pixel, blends in linear Rec.709 and encodes once. Fully transparent pixels retain their original bits. The two intermediate textures follow swapchain size and are reused in queue order.
 
-S_OK means the overlay recorded draws. S_FALSE covers hidden, empty and GPU-busy frames. Failed HRESULTs report unsupported targets or initialization/rendering failures. GPU resources are recycled by polling a queue fence from the following Present. Format/device/queue changes retire outstanding work before rebuilding the backend. Resizing uses a fresh RTV and reads the current resource dimensions each frame. Destroying an overlay requires quiesced callbacks and submission of the last host list.
+Pipelines are made on a thread of their own, begun with the first present and shared by all overlays (`pipelines.h`). The driver has taken between 20 ms and 7.6 s for them. Until they are there, and while the two textures for a new picture size are made, frames go without the overlay. Nothing on the present waits. The textures are given back after 30 seconds without anything to draw.
+
+S_OK means the overlay recorded draws. S_FALSE covers hidden, empty and GPU-busy frames, and those before the pipelines are ready. Failed HRESULTs report unsupported targets or initialization/rendering failures. GPU resources are recycled by polling a queue fence from the following Present. Format/device/queue changes retire outstanding work before rebuilding the backend. Resizing uses a fresh RTV and reads the current resource dimensions each frame. Destroying an overlay requires quiesced callbacks and submission of the last host list.
 
 The renderer vendors Dear ImGui v1.92.5, commit `6d910d5487d11ca567b61c7824b0c78c569d62f0`, from [Dear ImGui](https://github.com/ocornut/imgui). The MIT license and bundled component notices are in [LICENSE.txt](../../third_party/imgui/LICENSE.txt) and the upstream source files. The local DX12 backend records atlas uploads on the borrowed list, retains staging resources by frame, reports draw failures and encodes UI colors for the selected swapchain.
 
 Configure this directory standalone with CMake to build `overlay_pixels`. The test uses an offscreen WARP device to read back pixels after resizing and switching between SDR, HDR10 and scRGB, and checks a format change while a GPU fence is pending.
+
+## Typefaces
+
+`Overlay::set_text(text_faces(language))` chooses the typefaces for the editor, for titles in films and for stills. They are Windows' own (Segoe UI, Yu Gothic, Malgun Gothic, YaHei, JhengHei, Segoe UI Symbol), mapped from the Fonts folder. None is shipped: their licence does not allow it. Missing files are skipped. Without any, ImGui's built-in face remains. The language decides which Asian face is asked first. Text size follows the height of the picture.
+
+`ctest -R overlay_letters` checks that every letter of every language file has a shape. `ctest -R editor_pictures` writes the pages at 1080p, ultrawide and 4K as pictures into `editor-pictures` of the build folder.
 
 ## Project titles and transitions
 

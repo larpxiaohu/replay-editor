@@ -5,8 +5,8 @@ Use the existing layer wrapper `apps/xiaohu/src/hooks.rs::ingame_ticking` on the
 ## Offline evidence
 
 - Layer revision 8efccc66660e500f35e41ac2cc55a91933f7e44e, `crates/xiaohu-game/src/hooks.rs` lines 1195 and 1473, identifies the state-machine call on the update thread and excludes the loading screen. The hook table selects retail BLAKE3 b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93. The installer in `apps/xiaohu/src/hooks.rs::reflex` supplies the expected entry to the detour and handles failure.
-- Independently read the retail PE sections offline (SHA-256 E95020B2FA4A721DB3DF59FDECF75621730AC559D8835252F6C3B658D5A08993). RVA 0x812620 begins 56 48 83 EC 30, matching the table. At RVA 0x812696, E8 05 46 9A 01 calls RVA 0x21B6CA0. Archived stack and disassembly in notes/crash-2279daa.md place the streaming update under that phase dispatcher and the live wrapper above the title call.
-- notes/a52-coordinator.md records update-thread sleep overlapping render phase P1 in 1,560 intervals. The layer posts its frame token on a separate render thread. Present, post-submit and tick ordinals cannot establish a consistent scene snapshot by themselves.
+- Independently read the retail PE sections offline (SHA-256 E95020B2FA4A721DB3DF59FDECF75621730AC559D8835252F6C3B658D5A08993). RVA 0x812620 begins 56 48 83 EC 30, matching the table. At RVA 0x812696, E8 05 46 9A 01 calls RVA 0x21B6CA0. Archived stack and disassembly in crash-2279daa.md place the streaming update under that phase dispatcher and the live wrapper above the title call.
+- The layer team's note a52-coordinator.md records update-thread sleep overlapping render phase P1 in 1,560 intervals. The layer posts its frame token on a separate render thread. Present, post-submit and tick ordinals cannot establish a consistent scene snapshot by themselves.
 
 ## Proposed host ABI
 

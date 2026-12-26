@@ -145,6 +145,19 @@ int main() {
         c.submit({A::seek,clip,0,2.49,{},project,first});
         c.submit({A::togglePlayback,clip});
         wait([&]{return s.activeSegment==second && s.playing;});
+        // Pause referencing the previous segment (simulating crossing a boundary in flight) must pause cleanly.
+        c.submit({A::togglePlayback,clip,0,-1.,{},project,first});
+        wait([&]{return !s.playing && s.activeSegment==second;});
+        assert(s.status.find("Select the clip again") == std::string::npos);
+        // Hotkey toggle (value=0) referencing the previous segment must also pause cleanly after crossing.
+        c.submit({A::openSegment,0,0,0,{},project,first});
+        wait([&]{return s.activeSegment==first && !s.playing;});
+        c.submit({A::seek,clip,0,2.49,{},project,first});
+        c.submit({A::togglePlayback,clip,0,1.,{},project,first});
+        wait([&]{return s.activeSegment==second && s.playing;});
+        c.submit({A::togglePlayback,clip,0,0.,{},project,first});
+        wait([&]{return !s.playing && s.activeSegment==second;});
+        assert(s.status.find("Select the clip again") == std::string::npos);
         std::vector<format::Cue> stored;
         assert(format::read_cues(s.projectDocument->clips.front().edits,stored));
         assert(overlay::cue_composition(stored,2450000).transitions.front().kind==overlay::TransitionKind::Dissolve);

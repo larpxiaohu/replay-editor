@@ -18,7 +18,7 @@ param(
     [Parameter(Mandatory)][string]$ScanList,
     [ValidatePattern('^[a-fA-F0-9]{64}$')][string]$DllSha256,
     [ValidatePattern('^[a-fA-F0-9]{40}$')][string]$DocsCommit,
-    [string]$OutputRoot = 'release',
+    [string]$OutputRoot = (Join-Path (Split-Path $PSScriptRoot) 'release'),
     [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'

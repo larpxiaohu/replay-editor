@@ -292,7 +292,15 @@ extern "C" __declspec(dllexport) int drive_milestone(XiaohuPresentCallback prese
     press(VK_F2);
     const float menuBackground[]{0, 0, 0, 1};
     paint(menuBackground, end + 1);
-    press('K');
+    // The editor's window is made ready on a worker. Until it has been drawn the keys
+    // belong to the game.
+    const auto shown = GetTickCount64() + 10000;
+    while (!key('K', true) && GetTickCount64() < shown) {
+        key('K', false);
+        Sleep(5);
+        paint(menuBackground, end + 1);
+    }
+    key('K', false);
     paint(menuBackground, end + 2);
     assert(fixture->playing);
     for (unsigned i = 0; i < 3; ++i) {
@@ -308,9 +316,9 @@ extern "C" __declspec(dllexport) int drive_milestone(XiaohuPresentCallback prese
         fixture->pcm.render(double(i * samples + 1), 1, stereo, 1);
         assert(stereo[0] == 100 * i + 1 && stereo[1] == -stereo[0]);
     }
-    key(VK_CONTROL, true);
+    key(VK_CONTROL, true); key(VK_SHIFT, true);
     press('E');
-    key(VK_CONTROL, false);
+    key(VK_SHIFT, false); key(VK_CONTROL, false);
     const auto deadline = GetTickCount64() + 20000;
     while (GetTickCount64() < deadline && fixture->status != "Export complete.") {
         const unsigned index = fixture->requested_index.load();

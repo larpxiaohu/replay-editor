@@ -2,7 +2,7 @@
 
 ## Overlay
 
-The overlay supplies its own Dear ImGui 1.92.5 under `third_party/imgui`. The pinned upstream revision is `6d910d5487d11ca567b61c7824b0c78c569d62f0`. The two DirectX 12 backend files carry the local output-color-space adaptation. The overlay CMake target compiles these sources directly. Keep a single copy of the core and renderer in the DLL. After integrating the overlay, run:
+The overlay supplies its own Dear ImGui 1.92.5 under `third_party/imgui`. The pinned upstream revision is `6d910d5487d11ca567b61c7824b0c78c569d62f0`. The two DirectX 12 backend files carry the local output-color-space adaptation. They also take a pipeline made ahead on another thread (`ImGui_ImplDX12_MakePipeline`). `imgui_draw.cpp` no longer copies font data that the caller keeps, because the overlay maps the typefaces of Windows. No typeface is shipped. The overlay CMake target compiles these sources directly. Keep a single copy of the core and renderer in the DLL. After integrating the overlay, run:
 
 ```powershell
 powershell -NoProfile -File tools/verify-imgui.ps1
@@ -19,7 +19,7 @@ powershell -NoProfile -File tools/prepare-ffmpeg.ps1 -Plan
 powershell -NoProfile -File tools/prepare-ffmpeg.ps1
 ```
 
-The script uses the pinned Microsoft vcpkg checkout at `vcpkg` and downloads, installs and caches packages under `build`. A mismatched checkout stops the build. The exporter needs the absolute path printed by the script. Package the release tool directory (`installed\x64-windows\tools\ffmpeg`) with its adjacent runtime DLLs inside the editor's private data directory. Keep it outside the loader's top-level mods directory. Verify the staged executable with a clean PATH to catch missing DLLs. Hardware encoders also require a compatible driver and GPU.
+The script uses the pinned Microsoft vcpkg checkout at `build\vcpkg` (or the folder in `REPLAY_VCPKG_ROOT`) and downloads, installs and caches packages under `build\thirdparty` (or the folder in `REPLAY_THIRDPARTY_BUILD`). A mismatched checkout stops the build. The exporter needs the absolute path printed by the script. Package the release tool directory (`installed\x64-windows\tools\ffmpeg`) with its adjacent runtime DLLs inside the editor's private data directory. Keep it outside the loader's top-level mods directory. Verify the staged executable with a clean PATH to catch missing DLLs. Hardware encoders also require a compatible driver and GPU.
 
 The manifest uses the baseline's codec headers and enables the CLI, software H.264/H.265/SVT-AV1, NVENC, AMF, QSV and zlib for PNG. FFV1, ProRes and DNxHR use built-in encoders. MinHook, ReShade and Script Hook have no role in this dependency profile. The layer supplies rendering and input callbacks through its versioned host API.
 

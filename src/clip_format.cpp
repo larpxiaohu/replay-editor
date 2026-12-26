@@ -170,7 +170,7 @@ Reader open(const Bytes& b, std::uint32_t magic, std::size_t limit, unsigned* ve
     Reader r{b, 0, b.size()-8};
     require(r.number(4) == magic, "wrong file type");
     const auto v = static_cast<unsigned>(r.number(2));
-    require(v == 1 || (version && v == 2), "unsupported format version");
+    require(v == 1 || (version && v >= 2 && v <= 4), "unsupported format version");
     if (version) *version = v;
     Reader footer{b, r.end, b.size()};
     require(footer.number(8) == hash(b,r.end), "checksum mismatch");
@@ -241,33 +241,93 @@ bool load_file(const std::filesystem::path& path, T& value, std::size_t limit, s
 
 void validate_audio_mix(const AudioMix& m) {
     auto check = [](bool ok, const char* why) { if (!ok) throw std::invalid_argument(why); };
-    check(m.music.size() <= 16 && m.game_gain.size() <= 64, "too many audio tracks or gain keys");
+    auto check_path = [&](const std::string& file, const char* why) {
+        check(file.size() >= 4 && file.size() <= 4096 &&
+            ((file[0] >= 'A' && file[0] <= 'Z') || (file[0] >= 'a' && file[0] <= 'z')) &&
+            file[1] == ':' && (file[2] == '/' || file[2] == char(92)) &&
+            file.find(':',2) == std::string::npos && file.find('"') == std::string::npos &&
+            std::none_of(file.begin(), file.end(), [](unsigned char c){ return c < 32; }) &&
+            MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,file.data(),int(file.size()),nullptr,0) > 0,
+            why);
+    };
+    auto check_lane = [&](const AudioLane& lane) {
+        check(lane.gain_percent <= 400 && lane.fade_in_ms <= 1800000 &&
+              lane.fade_out_ms <= 1800000 && lane.duck_game_percent <= 100,
+              "invalid audio lane settings");
+    };
+    check(m.music.size() <= 16 && m.game_gain.size() <= 64 &&
+          m.ambience.size() <= 16 && m.effects.size() <= 64,
+          "too many audio tracks or gain keys");
     for (std::size_t i = 0; i < m.game_gain.size(); ++i) {
         auto k = m.game_gain[i];
         check(k.time_ms <= 1800000 && k.gain_percent <= 400 &&
             (!i || k.time_ms > m.game_gain[i-1].time_ms), "invalid game volume curve");
     }
+    check_lane(m.score_lane);
+    check_lane(m.ambience_lane);
+    check_lane(m.effects_lane);
     for (const auto& t : m.music) {
-        check(t.file.size() >= 4 && t.file.size() <= 4096 &&
-            ((t.file[0] >= 'A' && t.file[0] <= 'Z') || (t.file[0] >= 'a' && t.file[0] <= 'z')) &&
-            t.file[1] == ':' && (t.file[2] == '/' || t.file[2] == char(92)) &&
-            t.file.find(':',2) == std::string::npos && t.file.find('"') == std::string::npos &&
-            std::none_of(t.file.begin(), t.file.end(), [](unsigned char c){ return c < 32; }) &&
-            MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,t.file.data(),int(t.file.size()),nullptr,0) > 0,
-            "music requires a local drive path");
+        check_path(t.file, "music requires a local drive path");
         check(t.duration_ms && t.duration_ms <= 1800000 && t.start_ms <= 1800000 - t.duration_ms &&
             t.fade_in_ms <= t.duration_ms && t.fade_out_ms <= t.duration_ms - t.fade_in_ms &&
             t.gain_percent <= 400, "invalid music timing or gain");
     }
+    for (const auto& a : m.ambience) {
+        check_path(a.file, "ambience requires a local drive path");
+        check(a.duration_ms && a.duration_ms <= 1800000 && a.start_ms <= 1800000 - a.duration_ms &&
+            a.fade_in_ms <= a.duration_ms && a.fade_out_ms <= a.duration_ms - a.fade_in_ms &&
+            a.loop_start_ms <= 1800000 && a.gain_percent <= 400, "invalid ambience timing or gain");
+        if (a.loop_end_ms) {
+            check(a.loop_end_ms > a.loop_start_ms && a.loop_end_ms <= 1800000 &&
+                  a.crossfade_ms <= (a.loop_end_ms - a.loop_start_ms) / 2,
+                  "invalid ambience loop points or crossfade");
+        } else {
+            check(a.crossfade_ms <= 60000, "invalid ambience crossfade");
+        }
+    }
+    for (const auto& e : m.effects) {
+        check_path(e.file, "effect requires a local drive path");
+        check(e.start_ms <= 1800000 && e.source_ms <= 1800000 && e.gain_percent <= 400,
+              "invalid effect timing or gain");
+        if (e.duration_ms) {
+            check(e.duration_ms <= 1800000 && e.start_ms <= 1800000 - e.duration_ms &&
+                  e.fade_in_ms <= e.duration_ms && e.fade_out_ms <= e.duration_ms - e.fade_in_ms,
+                  "invalid effect duration or fades");
+        } else {
+            check(e.fade_in_ms <= 1800000 && e.fade_out_ms <= 1800000, "invalid effect fades");
+        }
+    }
+}
+
+bool clip_uses_v2(const Clip& c) {
+    if (!c.assets.empty()) return true;
+    static constexpr auto etrk = fourcc('E','T','R','K');
+    return std::any_of(c.tracks.begin(), c.tracks.end(),
+        [](const Track& t) { return t.tag == etrk && t.version >= 2; });
 }
 
 bool encode(const Clip& c, Bytes& bytes, std::string& error) {
     return checked(error, [&]{
         require(c.duration_ms <= UINT32_MAX, "clip duration too large");
+        require(c.assets.size() <= 65536, "too many clip assets");
         Writer w{{},clip_limit};
-        header(w,clip_magic);
+        const bool v2 = clip_uses_v2(c);
+        header(w,clip_magic, v2 ? 2 : 1);
         w.number(c.duration_ms,8);
         write_tracks(w,c.tracks);
+        if (v2) {
+            std::unordered_set<std::uint64_t> seen_ids;
+            w.number(c.assets.size(), 4);
+            for (const auto& a : c.assets) {
+                require(a.stable_id != 0 && seen_ids.insert(a.stable_id).second, "invalid or duplicate asset stable_id");
+                require(a.kind >= 1 && a.kind <= 3, "invalid asset kind");
+                w.number(a.stable_id, 8);
+                w.number(a.model_hash, 8);
+                w.number(a.kind, 4);
+                w.number(a.outfit_or_flags, 4);
+                w.number(a.entity_flags, 4);
+            }
+        }
         finish(w,bytes);
     });
 }
@@ -281,9 +341,18 @@ bool fits_additional_entry(const Project& p, const ProjectClip& extra, std::stri
         };
         consume(6 + 2 + 2 + 8);
         consume(p.name.size());
-        if (p.audio.enabled()) {
+        if (!p.tracks.empty()) {
+            consume(2);
+            for (const auto& t : p.tracks) consume(4 + 2 + 8 + t.payload.size());
+        }
+        if (p.audio.enabled() || !p.tracks.empty()) {
             consume(5 + 8 * p.audio.game_gain.size());
             for (const auto& track : p.audio.music) consume(26 + track.file.size());
+            if (p.audio.has_v3_features() || !p.tracks.empty()) {
+                consume(3 * 17 + 2 + 2);
+                for (const auto& track : p.audio.ambience) consume(34 + track.file.size());
+                for (const auto& track : p.audio.effects) consume(26 + track.file.size());
+            }
         }
         auto entry = [&](const ProjectClip& c) {
             consume(2 + 3 * 8 + 2); // filename length, trims/duration, track count
@@ -303,7 +372,8 @@ bool encode(const Project& p, Bytes& bytes, std::string& error) {
         require(p.clips.size() <= 512, "too many project clips");
         Writer w{{},project_limit};
         validate_audio_mix(p.audio);
-        header(w,project_magic,p.audio.enabled() ? 2 : 1);
+        const unsigned version = !p.tracks.empty() ? 4u : p.audio.has_v3_features() ? 3u : (p.audio.enabled() ? 2u : 1u);
+        header(w,project_magic,version);
         w.string(p.name);
         w.number(p.clips.size(),2);
         std::uint64_t total = 0;
@@ -315,7 +385,7 @@ bool encode(const Project& p, Bytes& bytes, std::string& error) {
             w.number(e.out_ms,8);
             write_tracks(w,e.edits);
         }
-        if (p.audio.enabled()) {
+        if (version >= 2) {
             w.number(p.audio.duck_music,1);
             w.number(p.audio.game_gain.size(),2);
             for (auto point : p.audio.game_gain) {
@@ -329,16 +399,58 @@ bool encode(const Project& p, Bytes& bytes, std::string& error) {
                     w.number(n,4);
             }
         }
+        if (version >= 3) {
+            for (const auto* lane : {&p.audio.score_lane, &p.audio.ambience_lane, &p.audio.effects_lane}) {
+                const unsigned flags = (lane->mute ? 1u : 0u) | (lane->solo ? 2u : 0u);
+                w.number(flags, 1);
+                for (auto n : {lane->gain_percent, lane->fade_in_ms, lane->fade_out_ms, lane->duck_game_percent})
+                    w.number(n, 4);
+            }
+            w.number(p.audio.ambience.size(), 2);
+            for (const auto& a : p.audio.ambience) {
+                w.string(a.file);
+                for (auto n : {a.start_ms, a.duration_ms, a.loop_start_ms, a.loop_end_ms,
+                               a.crossfade_ms, a.fade_in_ms, a.fade_out_ms, a.gain_percent})
+                    w.number(n, 4);
+            }
+            w.number(p.audio.effects.size(), 2);
+            for (const auto& e : p.audio.effects) {
+                w.string(e.file);
+                for (auto n : {e.start_ms, e.source_ms, e.duration_ms, e.fade_in_ms, e.fade_out_ms, e.gain_percent})
+                    w.number(n, 4);
+            }
+        }
+        if (version >= 4) write_tracks(w, p.tracks);
         finish(w,bytes);
     });
 }
 bool decode(const Bytes& bytes, Clip& out, std::string& error) {
     return checked(error, [&]{
-        auto r = open(bytes,clip_magic,clip_limit);
+        unsigned version = 1;
+        auto r = open(bytes,clip_magic,clip_limit,&version);
+        require(version == 1 || version == 2, "unsupported format version");
         Clip c;
         c.duration_ms = r.number(8);
         require(c.duration_ms <= UINT32_MAX, "clip duration too large");
         c.tracks = read_tracks(r);
+        if (version == 2) {
+            const auto count = r.number(4);
+            require(count <= 65536, "too many clip assets");
+            r.need(count * 28);
+            c.assets.reserve(static_cast<std::size_t>(count));
+            std::unordered_set<std::uint64_t> seen_ids;
+            for (std::uint64_t i = 0; i < count; ++i) {
+                AssetEntry a;
+                a.stable_id = r.number(8);
+                a.model_hash = r.number(8);
+                a.kind = static_cast<std::uint32_t>(r.number(4));
+                a.outfit_or_flags = static_cast<std::uint32_t>(r.number(4));
+                a.entity_flags = static_cast<std::uint32_t>(r.number(4));
+                require(a.stable_id != 0 && seen_ids.insert(a.stable_id).second, "invalid or duplicate asset stable_id");
+                require(a.kind >= 1 && a.kind <= 3, "invalid asset kind");
+                c.assets.push_back(a);
+            }
+        }
         require(r.pos==r.end, "trailing clip data");
         out = std::move(c);
     });
@@ -363,7 +475,7 @@ bool decode(const Bytes& bytes, Project& out, std::string& error) {
             e.edits = read_tracks(r);
             p.clips.push_back(std::move(e));
         }
-        if (version == 2) {
+        if (version >= 2) {
             auto value = [&] { return static_cast<std::uint32_t>(r.number(4)); };
             auto duck = r.number(1);
             require(duck <= 1, "invalid ducking flag");
@@ -374,8 +486,49 @@ bool decode(const Bytes& bytes, Project& out, std::string& error) {
             auto tracks = r.number(2);
             require(tracks <= 16, "too many music tracks");
             while (tracks--) p.audio.music.push_back({r.string(4096),value(),value(),value(),value(),value(),value()});
+            if (version >= 3) {
+                for (auto* lane : {&p.audio.score_lane, &p.audio.ambience_lane, &p.audio.effects_lane}) {
+                    const auto flags = r.number(1);
+                    require(flags <= 3, "invalid audio lane flags");
+                    lane->mute = (flags & 1u) != 0;
+                    lane->solo = (flags & 2u) != 0;
+                    lane->gain_percent = value();
+                    lane->fade_in_ms = value();
+                    lane->fade_out_ms = value();
+                    lane->duck_game_percent = value();
+                }
+                auto ambCount = r.number(2);
+                require(ambCount <= 16, "too many ambience tracks");
+                while (ambCount--) {
+                    AmbienceTrack a;
+                    a.file = r.string(4096);
+                    a.start_ms = value();
+                    a.duration_ms = value();
+                    a.loop_start_ms = value();
+                    a.loop_end_ms = value();
+                    a.crossfade_ms = value();
+                    a.fade_in_ms = value();
+                    a.fade_out_ms = value();
+                    a.gain_percent = value();
+                    p.audio.ambience.push_back(std::move(a));
+                }
+                auto fxCount = r.number(2);
+                require(fxCount <= 64, "too many effect tracks");
+                while (fxCount--) {
+                    EffectTrack e;
+                    e.file = r.string(4096);
+                    e.start_ms = value();
+                    e.source_ms = value();
+                    e.duration_ms = value();
+                    e.fade_in_ms = value();
+                    e.fade_out_ms = value();
+                    e.gain_percent = value();
+                    p.audio.effects.push_back(std::move(e));
+                }
+            }
             validate_audio_mix(p.audio);
         }
+        if (version >= 4) p.tracks = read_tracks(r);
         require(r.pos==r.end, "trailing project data");
         out = std::move(p);
     });
@@ -383,6 +536,92 @@ bool decode(const Bytes& bytes, Project& out, std::string& error) {
 bool save(const std::filesystem::path& p, const Clip& c, std::string& e) { return save_file(p,c,e); }
 bool save(const std::filesystem::path& p, const Project& v, std::string& e) { return save_file(p,v,e); }
 bool create_project(const std::filesystem::path& p,const Project& v,std::string& e) { return save_file(p,v,e,false); }
+bool save_stream(const std::filesystem::path& dest, std::uint64_t duration_ms, const std::vector<StreamTrack>& tracks,
+                 const std::vector<AssetEntry>& assets, std::string& error) {
+    return checked(error, [&]{
+        require(duration_ms <= UINT32_MAX, "clip duration too large");
+        require(assets.size() <= 65536 && tracks.size() <= 128, "too many tracks or assets");
+        Clip shape;
+        shape.assets = assets;
+        for (const auto& t : tracks) shape.tracks.push_back({t.tag, t.version, {}});
+        const bool v2 = clip_uses_v2(shape);
+
+        TemporaryFile tmp;
+        tmp.path = dest;
+        tmp.path += L".tmp-" + std::to_wstring(GetCurrentProcessId());
+        tmp.handle = CreateFileW(tmp.path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                                 FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+        require(tmp.handle != INVALID_HANDLE_VALUE, "cannot create temporary file");
+        tmp.created = true;
+
+        std::uint64_t value = 14695981039346656037ull, total = 0;
+        Bytes buffer;
+        buffer.reserve(1u << 20);
+        auto flush = [&] {
+            DWORD written = 0;
+            require(buffer.empty() || (WriteFile(tmp.handle, buffer.data(), static_cast<DWORD>(buffer.size()), &written, nullptr)
+                    && written == buffer.size()), "incomplete file write");
+            buffer.clear();
+        };
+        auto put = [&](const std::uint8_t* data, std::size_t size) {
+            require(size <= clip_limit - 8 && total + size <= clip_limit - 8, "file exceeds size limit");
+            total += size;
+            while (size) {
+                const auto n = std::min<std::size_t>(size, (1u << 20) - buffer.size());
+                for (std::size_t i = 0; i < n; ++i) value = (value ^ data[i]) * 1099511628211ull;
+                buffer.insert(buffer.end(), data, data + n);
+                if (buffer.size() == 1u << 20) flush();
+                data += n;
+                size -= n;
+            }
+        };
+        auto small = [&](auto fill) {
+            Writer w{{}, clip_limit};
+            fill(w);
+            put(w.data.data(), w.data.size());
+        };
+        small([&](Writer& w) {
+            header(w, clip_magic, v2 ? 2 : 1);
+            w.number(duration_ms, 8);
+            w.number(tracks.size(), 2);
+        });
+        std::vector<std::uint32_t> seen;
+        for (const auto& t : tracks) {
+            track_header(t.tag, t.version, seen);
+            small([&](Writer& w) {
+                w.number(t.tag, 4);
+                w.number(t.version, 2);
+                w.number(t.bytes, 8);
+            });
+            const auto start = total;
+            require(t.produce([&](const std::uint8_t* data, std::size_t size) { put(data, size); return true; }),
+                    "track could not be written");
+            require(total - start == t.bytes, "track size changed while writing");
+        }
+        if (v2) small([&](Writer& w) {
+            std::unordered_set<std::uint64_t> seen_ids;
+            w.number(assets.size(), 4);
+            for (const auto& a : assets) {
+                require(a.stable_id != 0 && seen_ids.insert(a.stable_id).second, "invalid or duplicate asset stable_id");
+                require(a.kind >= 1 && a.kind <= 3, "invalid asset kind");
+                w.number(a.stable_id, 8);
+                w.number(a.model_hash, 8);
+                w.number(a.kind, 4);
+                w.number(a.outfit_or_flags, 4);
+                w.number(a.entity_flags, 4);
+            }
+        });
+        const auto checksum = value;
+        flush();
+        for (unsigned i = 0; i < 8; ++i) buffer.push_back(static_cast<std::uint8_t>(checksum >> (8 * i)));
+        flush();
+        require(FlushFileBuffers(tmp.handle) != FALSE, "file flush failed");
+        CloseHandle(tmp.handle);
+        tmp.handle = INVALID_HANDLE_VALUE;
+        require(MoveFileExW(tmp.path.c_str(), dest.c_str(), MOVEFILE_WRITE_THROUGH) != FALSE, "cannot publish clip");
+        tmp.created = false;
+    });
+}
 bool load(const std::filesystem::path& p, Clip& c, std::string& e) { return load_file(p,c,clip_limit,e); }
 bool load(const std::filesystem::path& p, Project& v, std::string& e) { return load_file(p,v,project_limit,e); }
 namespace {
@@ -427,11 +666,11 @@ void settings(Archive& ar, ui::SplineSettings& spline) {
     real(ar, spline.weight);
 }
 template<class Archive>
-void record(Archive& ar, ui::Marker& m) {
+void record(Archive& ar, ui::Marker& m, ui::Blend lastBlend = ui::Blend::dolly) {
     m.id = ar.integer(m.id, 8);
     real(ar, m.seconds);
     choice(ar, m.camera, ui::Camera::attached);
-    choice(ar, m.blend, ui::Blend::dolly);
+    choice(ar, m.blend, lastBlend);
     const auto flags = ar.integer(unsigned(m.boundary) | (unsigned(m.spline.has_value()) << 1), 1);
     require(flags <= 3, "invalid marker flags");
     m.boundary = (flags & 1) != 0;
@@ -452,6 +691,31 @@ void record(Archive& ar, ui::Marker& m) {
         settings(ar, *m.spline);
     }
 }
+// CMRK v3 appends one of these to every marker.
+template<class Archive>
+void film(Archive& ar, ui::Marker& m) {
+    enum : unsigned { present=1, constant=2, realTime=4, zoom=8, ramp=16, clear=32, all=63 };
+    auto k = m.film.value_or(ui::FilmKey{});
+    const auto flags = ar.integer(unsigned(m.film.has_value())*present | unsigned(k.constantSpeed)*constant |
+        unsigned(k.realTime)*realTime | unsigned(k.dollyZoom)*zoom | unsigned(k.rampSpeed)*ramp |
+        unsigned(k.keepClear)*clear, 1);
+    require(flags <= all, "invalid film key flags");
+    if (!(flags & present)) { m.film.reset(); return; }
+    k.constantSpeed = (flags & constant) != 0;
+    k.realTime = (flags & realTime) != 0;
+    k.dollyZoom = (flags & zoom) != 0;
+    k.rampSpeed = (flags & ramp) != 0;
+    k.keepClear = (flags & clear) != 0;
+    choice(ar, k.handles, ui::HandleMode::broken);
+    choice(ar, k.turn, ui::FollowTurn::none);
+    real(ar, k.slow);
+    for (auto& v : k.handleIn) real(ar, v);
+    for (auto& v : k.handleOut) real(ar, v);
+    for (auto* v : {&k.followSmooth, &k.aimLead, &k.aimLag, &k.aimHeight}) real(ar, *v);
+    k.focusOn.entity = ar.integer(k.focusOn.entity, 8);
+    k.focusOn.bone = ar.integer(k.focusOn.bone, 8);
+    m.film = k;
+}
 auto marker_track(const std::vector<Track>& edits) {
     return std::find_if(edits.begin(), edits.end(), [](const Track& t){ return t.tag == marker_tag; });
 }
@@ -469,9 +733,21 @@ struct MarkerSequence {
 bool write_marker_path(ProjectClip& clip, const MarkerPath& path, std::string& error) {
     return checked(error, [&] {
         auto existing = marker_track(clip.edits);
-        require(existing == clip.edits.end() || existing->version == 1, "unsupported marker track version");
+        require(existing == clip.edits.end() || (existing->version >= 1 && existing->version <= 3),
+                "unsupported marker track version");
         require(existing != clip.edits.end() || clip.edits.size() < 128, "too many edit tracks");
         require(path.markers.size() <= marker_limit, "too many camera markers");
+        // Write the oldest version that holds the path, so older builds keep reading it.
+        const bool needsV3 = std::any_of(path.markers.begin(), path.markers.end(),
+            [](const ui::Marker& m) { return m.film || m.blend == ui::Blend::film; });
+        bool needsV2 = needsV3;
+        for (const auto& m : path.markers) {
+            if (m.shakePreset != ui::ShakePreset::handheld ||
+                std::abs(m.shakeFrequencyHz - 6.f) > 1e-4f || m.shakeSeed != 0) {
+                needsV2 = true;
+                break;
+            }
+        }
         Writer w{{}, project_limit};
         MarkerWriter ar{w};
         w.number(path.markers.size(), 2);
@@ -480,9 +756,15 @@ bool write_marker_path(ProjectClip& clip, const MarkerPath& path, std::string& e
         MarkerSequence sequence;
         for (auto marker : path.markers) {
             sequence.accept(marker);
-            record(ar, marker);
+            record(ar, marker, needsV3 ? ui::Blend::film : ui::Blend::dolly);
+            if (needsV2) {
+                choice(ar, marker.shakePreset, ui::ShakePreset::custom);
+                real(ar, marker.shakeFrequencyHz);
+                w.number(marker.shakeSeed, 4);
+            }
+            if (needsV3) film(ar, marker);
         }
-        Track track{marker_tag, 1, std::move(w.data)};
+        Track track{marker_tag, uint16_t(needsV3 ? 3 : needsV2 ? 2 : 1), std::move(w.data)};
         if (existing == clip.edits.end()) clip.edits.push_back(std::move(track));
         else clip.edits[existing - clip.edits.cbegin()] = std::move(track);
     });
@@ -491,23 +773,54 @@ bool read_marker_path(const ProjectClip& clip, std::optional<MarkerPath>& out, s
     return checked(error, [&] {
         auto track = marker_track(clip.edits);
         if (track == clip.edits.end()) { out.reset(); return; }
-        require(track->version == 1, "unsupported marker track version");
+        require(track->version >= 1 && track->version <= 3, "unsupported marker track version");
+        const bool isV2 = track->version >= 2, isV3 = track->version == 3;
         Reader r{track->payload, 0, track->payload.size()};
         MarkerReader ar{r};
         auto count = r.number(2);
         MarkerPath path;
         settings(ar, path.defaults);
-        constexpr unsigned fixed_record_bytes = 99;
+        const unsigned fixed_record_bytes = isV3 ? 109u : isV2 ? 108u : 99u;
         r.need(count * fixed_record_bytes);
         path.markers.reserve(static_cast<std::size_t>(count));
         MarkerSequence sequence;
         for (std::size_t i = 0; i < count; ++i) {
             auto& m = path.markers.emplace_back();
-            record(ar, m);
+            record(ar, m, isV3 ? ui::Blend::film : ui::Blend::dolly);
+            if (isV2) {
+                choice(ar, m.shakePreset, ui::ShakePreset::custom);
+                real(ar, m.shakeFrequencyHz);
+                m.shakeSeed = static_cast<std::uint32_t>(r.number(4));
+            }
+            if (isV3) film(ar, m);
             sequence.accept(m);
         }
         require(r.pos == r.end, "trailing marker data");
         out = std::move(path);
+    });
+}
+
+bool read_segment_scene_mode(const ProjectClip& clip) noexcept {
+    for (const auto& t : clip.edits) {
+        if (t.tag == segment_mode_tag && t.version == 1 && t.payload.size() == 1)
+            return t.payload[0] == 1;
+    }
+    return false;
+}
+
+bool write_segment_scene_mode(ProjectClip& clip, bool use_3d, std::string& error) {
+    return checked(error, [&] {
+        auto it = std::find_if(clip.edits.begin(), clip.edits.end(),
+            [](const Track& t) { return t.tag == segment_mode_tag; });
+        require(it == clip.edits.end() || it->version == 1, "unsupported segment mode track version");
+        if (!use_3d) {
+            if (it != clip.edits.end()) clip.edits.erase(it);
+            return;
+        }
+        require(it != clip.edits.end() || clip.edits.size() < 128, "too many edit tracks");
+        Track track{segment_mode_tag, 1, {1}};
+        if (it == clip.edits.end()) clip.edits.push_back(std::move(track));
+        else *it = std::move(track);
     });
 }
 namespace {

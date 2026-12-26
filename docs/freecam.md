@@ -1,6 +1,6 @@
 # Free camera integration
 
-Keep one replay::freecam::Controller on the scene-camera thread. Queue the input router's Command::toggle_freecam on an F11 press. At the pre-view update, pass the live viewport to toggle(), then call update() with a fresh per-frame viewport copy, the held controls, settings and elapsed wall-clock seconds. Submit the copy only on success. Call stop() on focus loss, editor teardown, session change or camera capability loss.
+Keep one replay::freecam::Controller on the scene-camera thread. Queue the input router's Command::toggle_freecam on a Ctrl+F2 press. At the pre-view update, pass the live viewport to toggle(), then call update() with a fresh per-frame viewport copy, the held controls, settings and elapsed wall-clock seconds. Submit the copy only on success. Call stop() on focus loss, editor teardown, session change or camera capability loss.
 
 WASD moves, E/Q rises or descends, arrows turn, Z/C roll, Page Up/Down zoom, Shift accelerates and Ctrl slows movement. The keyboard() helper takes held keys and relative mouse deltas normalized by the input adapter. A gamepad adapter can supply Input axes directly with analog enabled.
 

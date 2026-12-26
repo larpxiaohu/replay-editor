@@ -84,8 +84,15 @@ void Capture::copyRows(std::vector<BYTE>& frame, Pixels layout) {
     for (UINT y=0; y<height(); ++y) {
         auto* dst = frame.data() + y * rowBytes;
         if (layout == Pixels::pq10) {
-            if (converted.empty()) std::memcpy(dst,row,rowBytes);
-            else {
+            if (converted.empty()) {
+                std::memcpy(dst,row,rowBytes);
+                for (UINT x=0; x<width(); ++x) {
+                    uint32_t packed;
+                    std::memcpy(&packed,dst+size_t(x)*4,4);
+                    packed |= 3u<<30;
+                    std::memcpy(dst+size_t(x)*4,&packed,4);
+                }
+            } else {
                 color::hdrRow(reinterpret_cast<const uint8_t*>(row),converted.data(),width(),space);
                 for (UINT x=0; x<width(); ++x) {
                     uint16_t rgb[3];
@@ -98,10 +105,18 @@ void Capture::copyRows(std::vector<BYTE>& frame, Pixels layout) {
             }
         } else if (layout == Pixels::pq48)
             color::hdrRow(reinterpret_cast<const uint8_t*>(row),dst,width(),space);
-        else if (shape.Format == DXGI_FORMAT_R10G10B10A2_UNORM || shape.Format == DXGI_FORMAT_R16G16B16A16_FLOAT)
-            color::sdrRow(row,dst,width(),space);
-        else
-            std::memcpy(dst,row,rowBytes);
+        else {
+            if (shape.Format == DXGI_FORMAT_R10G10B10A2_UNORM || shape.Format == DXGI_FORMAT_R16G16B16A16_FLOAT)
+                color::sdrRow(row,dst,width(),space);
+            else
+                std::memcpy(dst,row,rowBytes);
+            // Swapchain back buffers present with DXGI_ALPHA_MODE_IGNORE; the
+            // title leaves non-display shader data (e.g. 0 or 85) in alpha.
+            // Force opaque alpha so FFV1 (bgra), PNG (rgba), and stills never
+            // carry transparent holes.
+            for (UINT x=0; x<width(); ++x)
+                dst[size_t(x)*4+3]=255;
+        }
         if (y+1 < height()) row += footprint.Footprint.RowPitch;
     }
     D3D12_RANGE written{};

@@ -32,7 +32,8 @@ with tempfile.TemporaryDirectory(dir=build) as directory:
         decoded = run(ffmpeg, "-v", "error", "-i", movie, "-f", "rawvideo",
                       "-pix_fmt", "rgba", "pipe:1")
         expected = b"".join(bytes(color) * (66 * 258)
-                            for color in [(255, 0, 0, 255), (128, 128, 128, 255)])
+                            for color in [(255 if surface == "sdr10" else 238, 0, 0, 255), (128, 128, 128, 255)])
+        # SDR white of an HDR picture sits on the shoulder that leaves room for lamps and sky.
         # PQ quantization of saturated primaries can shift the darkest channels.
         if len(decoded) != len(expected) or max(abs(a-b) for a,b in zip(decoded,expected)) > 3:
             raise RuntimeError(f"Incorrect decoded {surface} pixels")

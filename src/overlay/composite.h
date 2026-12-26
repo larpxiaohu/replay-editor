@@ -3,6 +3,8 @@
 #include <d3d12.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
+#include "overlay.h"
+#include "pipelines.h"
 
 namespace replay::overlay {
 // Render the UI into a transparent scRGB layer. Blend that premultiplied layer
@@ -15,36 +17,19 @@ class Composite {
 public:
     UINT64 width{};
     UINT height{};
-    HRESULT initialize(ID3D12Device* d, D3D12_RESOURCE_DESC desc, DXGI_FORMAT fmt, DXGI_COLOR_SPACE_TYPE color,
-                       D3D12_CPU_DESCRIPTOR_HANDLE srv, UINT step) {
-        width = desc.Width;
-        height = desc.Height;
-        DXGI_FORMAT sceneFormat = fmt;
+    // Everything the driver may take long for: compiles both programs. Any thread.
+    static HRESULT make_pipeline(ID3D12Device* d, DXGI_FORMAT fmt, DXGI_COLOR_SPACE_TYPE color,
+                                 ID3D12RootSignature** rootOut, ID3D12PipelineState** pipelineOut) {
         const bool srgb = fmt == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || fmt == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
-        if (srgb) sceneFormat = fmt == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_B8G8R8A8_UNORM;
-        desc.Format = sceneFormat;
-        desc.Flags = D3D12_RESOURCE_FLAG_NONE;
-        D3D12_HEAP_PROPERTIES heap{};
-        heap.Type = D3D12_HEAP_TYPE_DEFAULT;
-        heap.CreationNodeMask = heap.VisibleNodeMask = 1;
-        HRESULT hr = d->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(&scene));
-        if (FAILED(hr)) return hr;
-        desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
-        desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-        hr = d->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_RENDER_TARGET,nullptr,IID_PPV_ARGS(&layer));
-        if (FAILED(hr)) return hr;
-        d->CreateShaderResourceView(scene.Get(),nullptr,srv);
-        srv.ptr += step;
-        d->CreateShaderResourceView(layer.Get(),nullptr,srv);
         D3D12_DESCRIPTOR_RANGE range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,2,0,0,0};
         D3D12_ROOT_PARAMETER param{};
         param.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         param.DescriptorTable = {1,&range};
         D3D12_ROOT_SIGNATURE_DESC sig{1,&param,0,nullptr,D3D12_ROOT_SIGNATURE_FLAG_NONE};
         Ptr<ID3DBlob> bytes, vs, ps;
-        hr = D3D12SerializeRootSignature(&sig,D3D_ROOT_SIGNATURE_VERSION_1,&bytes,nullptr);
+        HRESULT hr = D3D12SerializeRootSignature(&sig,D3D_ROOT_SIGNATURE_VERSION_1,&bytes,nullptr);
         if (FAILED(hr)) return hr;
-        hr = d->CreateRootSignature(0,bytes->GetBufferPointer(),bytes->GetBufferSize(),IID_PPV_ARGS(&root));
+        hr = d->CreateRootSignature(0,bytes->GetBufferPointer(),bytes->GetBufferSize(),IID_PPV_ARGS(rootOut));
         if (FAILED(hr)) return hr;
         static constexpr char shader[] =
 #include "../color/transfer.inc"
@@ -70,7 +55,7 @@ public:
         hr = D3DCompile(shader,sizeof(shader)-1,nullptr,macros,nullptr,"ps","ps_5_0",0,0,&ps,nullptr);
         if (FAILED(hr)) return hr;
         D3D12_GRAPHICS_PIPELINE_STATE_DESC p{};
-        p.pRootSignature=root.Get();
+        p.pRootSignature=*rootOut;
         p.VS={vs->GetBufferPointer(),vs->GetBufferSize()};
         p.PS={ps->GetBufferPointer(),ps->GetBufferSize()};
         p.RasterizerState.FillMode=D3D12_FILL_MODE_SOLID;
@@ -81,7 +66,34 @@ public:
         p.SampleDesc.Count=p.NumRenderTargets=1;
         p.RTVFormats[0]=fmt;
         p.PrimitiveTopologyType=D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-        return d->CreateGraphicsPipelineState(&p,IID_PPV_ARGS(&pipeline));
+        return d->CreateGraphicsPipelineState(&p,IID_PPV_ARGS(pipelineOut));
+    }
+
+    HRESULT initialize(ID3D12Device* d, D3D12_RESOURCE_DESC desc, DXGI_FORMAT fmt, const Kit& kit,
+                       D3D12_CPU_DESCRIPTOR_HANDLE srv, UINT step) {
+        root = kit.blendRoot;
+        pipeline = kit.blendPipeline;
+        if (!root || !pipeline) return E_FAIL;
+        width = desc.Width;
+        height = desc.Height;
+        DXGI_FORMAT sceneFormat = fmt;
+        const bool srgb = fmt == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || fmt == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+        if (srgb) sceneFormat = fmt == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_B8G8R8A8_UNORM;
+        desc.Format = sceneFormat;
+        desc.Flags = D3D12_RESOURCE_FLAG_NONE;
+        D3D12_HEAP_PROPERTIES heap{};
+        heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+        heap.CreationNodeMask = heap.VisibleNodeMask = 1;
+        HRESULT hr = d->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(&scene));
+        if (FAILED(hr)) return hr;
+        desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        hr = d->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,D3D12_RESOURCE_STATE_RENDER_TARGET,nullptr,IID_PPV_ARGS(&layer));
+        if (FAILED(hr)) return hr;
+        d->CreateShaderResourceView(scene.Get(),nullptr,srv);
+        srv.ptr += step;
+        d->CreateShaderResourceView(layer.Get(),nullptr,srv);
+        return S_OK;
     }
 
     static void transition(ID3D12GraphicsCommandList* list, ID3D12Resource* resource,

@@ -171,6 +171,7 @@ int wmain(int argc, wchar_t** argv) try {
     if (argc == 4 || hdr) {
         model->hdr = hdr;
         model->movie = true;
+        if (!hdr) model->exportDefaults.codec = exporting::Codec::Ffv1;
         plan.settings.output = argv[2];
         plan.settings.audioWav = argv[3];
         plan.settings.frames = 2;
@@ -207,12 +208,19 @@ int wmain(int argc, wchar_t** argv) try {
         nullptr,IID_PPV_ARGS(&after))), "Readback");
     key(VK_F2,true); key(VK_F2,false);
     auto limit = GetTickCount64() + 20000;
-    bool stopSent = false;
+    bool stopSent = false, opened = false;
     for (uint64_t n = 1; !model->done && !model->failed && GetTickCount64() < limit; ++n) {
         if (n > 1) {
             check(SUCCEEDED(alloc->Reset()) && SUCCEEDED(list->Reset(alloc.Get(),nullptr)), "Reset list");
         }
-        if (n == 2) { key(VK_CONTROL,true); key('E',true); key('E',false); key(VK_CONTROL,false); }
+        // The editor takes keys from the frame on in which it is drawn; its
+        // drawing is made ready on a worker, so that is not always the second.
+        if (n >= 2 && !opened) {
+            XiaohuInput down{1, WM_KEYDOWN, 0, 'X'}, up{1, WM_KEYUP, 0, 'X'};
+            opened = input_event(&down) != 0;
+            input_event(&up);
+            if (opened) { key(VK_CONTROL,true); key(VK_SHIFT,true); key('E',true); key('E',false); key(VK_SHIFT,false); key(VK_CONTROL,false); }
+        }
         if (cancelTest && !stopSent && std::filesystem::exists(work / L"reader-stalled")) {
             key(VK_F7,true); key(VK_F7,false);
             stopSent = true;

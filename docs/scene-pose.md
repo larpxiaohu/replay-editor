@@ -4,7 +4,7 @@
 
 Use the recorded picture at the source timestamp today. Reserve editable 3D playback for a host-owned, isolated replay scene containing only editor-owned actors. Moving a live mission actor changes state that a saved transform cannot restore (tasks, contacts, triggers and script references). Spawning a duplicate beside the original would render both. Isolation must cover visibility, physics, AI and script events in both directions, and provide the recorded environment for the replay camera.
 
-The prior title experiments in notes/coop-ghost.md establish the following limits.
+The prior title experiments in the layer team's notes (coop-ghost.md) establish the following limits.
 
 | Run | Observation | Consequence |
 | --- | --- | --- |

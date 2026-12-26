@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "../src/overlay/composition.h"
+#include "../src/overlay/pipelines.h"
 #include "../src/export/capture.hpp"
 #include <dxgi1_4.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cmath>
 #include <stdexcept>
@@ -47,6 +49,8 @@ struct Fixture {
         heap.NumDescriptors = 1;
         heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
         require(device->CreateDescriptorHeap(&heap,IID_PPV_ARGS(&images)));
+        // In the game they are ready long before the first title. Here nothing came before.
+        require(kit_now(device.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709)->result);
         output = surface();
         incoming = surface();
         device->CreateShaderResourceView(incoming.Get(),nullptr,images->GetCPUDescriptorHandleForHeapStart());
@@ -80,13 +84,16 @@ struct Fixture {
         device->CreateRenderTargetView(resource,nullptr,h);
         list->ClearRenderTargetView(h,color,0,nullptr);
     }
-    std::vector<BYTE> render(const Composition& edits, uint64_t time) {
+    std::vector<BYTE> render(const Composition& edits, uint64_t time, bool withIncoming = true) {
         const float red[] = {1,0,0,1};
         clear(output.Get(),0,red);
         barrier(output.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
         Frame f{device.Get(),queue.Get(),list.Get(),output.Get(),DXGI_FORMAT_R8G8B8A8_UNORM,
                 DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,D3D12_RESOURCE_STATE_PRESENT};
-        require(compose(renderer,f,edits,time,{incoming.Get(),images->GetCPUDescriptorHandleForHeapStart()}));
+        IncomingPicture inc = withIncoming
+            ? IncomingPicture{incoming.Get(), images->GetCPUDescriptorHandleForHeapStart()}
+            : IncomingPicture{};
+        require(compose(renderer,f,edits,time,inc));
         capture.record(list.Get(), output.Get(), DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
         barrier(output.Get(), D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
         require(list->Close());
@@ -161,6 +168,118 @@ int main() try {
     edits.text[0].text.clear();
     edits.text[0].card_rgba = 0xff000000;
     solid(f.render(edits,15),187,0,0);
+
+    // Exhaustive coverage checks at start (p=0), middle (p=0.5), and end (p=1) for all remaining
+    // Wave 4 transitions (DipToBlack/White, 4 Wipes standalone & two-shot, IrisIn/Out, LetterboxIn).
+    edits.text.clear();
+    auto pixelAt = [&](const std::vector<BYTE>& img, unsigned x, unsigned y) {
+        const size_t i = 4 * (size_t(y) * f.width + x);
+        return std::array<int, 3>{img[i], img[i + 1], img[i + 2]};
+    };
+    auto isColor = [](std::array<int, 3> px, int r, int g, int b) {
+        return abs(px[0] - r) <= 2 && abs(px[1] - g) <= 2 && abs(px[2] - b) <= 2;
+    };
+    auto fractionMatching = [&](const std::vector<BYTE>& img, int r, int g, int b) {
+        size_t hits = 0;
+        for (size_t i = 0; i < img.size(); i += 4)
+            if (abs(img[i] - r) <= 2 && abs(img[i + 1] - g) <= 2 && abs(img[i + 2] - b) <= 2) ++hits;
+        return double(hits) / double(f.width * f.height);
+    };
+
+    // DipToBlack & DipToWhite: 0% -> 100% -> 0%
+    for (auto kind : {TransitionKind::DipToBlack, TransitionKind::DipToWhite}) {
+        const int v = kind == TransitionKind::DipToWhite ? 255 : 0;
+        edits.transitions = {{kind, 100, 300}};
+        solid(f.render(edits, 100, false), 255, 0, 0);
+        solid(f.render(edits, 200, false), v, v, v);
+        solid(f.render(edits, 300, false), 255, 0, 0);
+    }
+
+    // 4 Wipes WITHOUT incoming (single-shot reveal from black):
+    // p=0 -> 100% black, p=0.5 -> 50% shot on revealed side + 50% black on matte side, p=1 -> 100% shot!
+    for (auto kind : {TransitionKind::WipeLeft, TransitionKind::WipeRight,
+                      TransitionKind::WipeUp, TransitionKind::WipeDown}) {
+        edits.transitions = {{kind, 100, 300}};
+        solid(f.render(edits, 100, false), 0, 0, 0);
+        const auto mid = f.render(edits, 200, false);
+        const double redFrac = fractionMatching(mid, 255, 0, 0);
+        const double blkFrac = fractionMatching(mid, 0, 0, 0);
+        check(redFrac > 0.45 && redFrac < 0.55 && blkFrac > 0.45 && blkFrac < 0.55,
+              "Standalone wipe midpoint must reveal ~50% shot and cover ~50%");
+        if (kind == TransitionKind::WipeLeft) {
+            check(isColor(pixelAt(mid, 5, f.height / 2), 0, 0, 0), "WipeLeft left side covered at midpoint");
+            check(isColor(pixelAt(mid, f.width - 5, f.height / 2), 255, 0, 0), "WipeLeft right side revealed at midpoint");
+        } else if (kind == TransitionKind::WipeRight) {
+            check(isColor(pixelAt(mid, 5, f.height / 2), 255, 0, 0), "WipeRight left side revealed at midpoint");
+            check(isColor(pixelAt(mid, f.width - 5, f.height / 2), 0, 0, 0), "WipeRight right side covered at midpoint");
+        } else if (kind == TransitionKind::WipeUp) {
+            check(isColor(pixelAt(mid, f.width / 2, 5), 0, 0, 0), "WipeUp top covered at midpoint");
+            check(isColor(pixelAt(mid, f.width / 2, f.height - 5), 255, 0, 0), "WipeUp bottom revealed at midpoint");
+        } else {
+            check(isColor(pixelAt(mid, f.width / 2, 5), 255, 0, 0), "WipeDown top revealed at midpoint");
+            check(isColor(pixelAt(mid, f.width / 2, f.height - 5), 0, 0, 0), "WipeDown bottom covered at midpoint");
+        }
+        // At p=0.80 (matching playhead 0.60 s on wipe 200..700): ~80% shot revealed, ~20% matte.
+        const auto p80 = f.render(edits, 260, false);
+        const double red80 = fractionMatching(p80, 255, 0, 0);
+        check(red80 > 0.76 && red80 < 0.84, "Standalone wipe at p=0.80 must reveal ~80% of shot");
+        solid(f.render(edits, 300, false), 255, 0, 0);
+    }
+
+    // 4 Wipes WITH incoming (blue): p=0 -> 100% red, p=0.5 -> 50% blue on entry side + 50% red, p=1 -> 100% blue!
+    for (auto kind : {TransitionKind::WipeLeft, TransitionKind::WipeRight,
+                      TransitionKind::WipeUp, TransitionKind::WipeDown}) {
+        edits.transitions = {{kind, 100, 300}};
+        solid(f.render(edits, 100, true), 255, 0, 0);
+        const auto mid = f.render(edits, 200, true);
+        const double redFrac = fractionMatching(mid, 255, 0, 0);
+        const double bluFrac = fractionMatching(mid, 0, 0, 255);
+        check(redFrac > 0.45 && redFrac < 0.55 && bluFrac > 0.45 && bluFrac < 0.55,
+              "Two-shot wipe midpoint must show ~50% outgoing and ~50% incoming");
+        if (kind == TransitionKind::WipeLeft)
+            check(isColor(pixelAt(mid, f.width - 5, f.height / 2), 0, 0, 255), "Two-shot WipeLeft incoming enters right");
+        else if (kind == TransitionKind::WipeRight)
+            check(isColor(pixelAt(mid, 5, f.height / 2), 0, 0, 255), "Two-shot WipeRight incoming enters left");
+        else if (kind == TransitionKind::WipeUp)
+            check(isColor(pixelAt(mid, f.width / 2, f.height - 5), 0, 0, 255), "Two-shot WipeUp incoming enters bottom");
+        else
+            check(isColor(pixelAt(mid, f.width / 2, 5), 0, 0, 255), "Two-shot WipeDown incoming enters top");
+        solid(f.render(edits, 300, true), 0, 0, 255);
+    }
+
+    // IrisIn (100% black -> center open / corners black -> 100% shot) & IrisOut (reverse)
+    {
+        edits.transitions = {{TransitionKind::IrisIn, 100, 300}};
+        solid(f.render(edits, 100, false), 0, 0, 0);
+        const auto mid = f.render(edits, 200, false);
+        check(isColor(pixelAt(mid, f.width / 2, f.height / 2), 255, 0, 0), "IrisIn center open at midpoint");
+        check(isColor(pixelAt(mid, 1, 1), 0, 0, 0), "IrisIn corner covered at midpoint");
+        solid(f.render(edits, 300, false), 255, 0, 0);
+
+        edits.transitions = {{TransitionKind::IrisOut, 100, 300}};
+        solid(f.render(edits, 100, false), 255, 0, 0);
+        const auto midOut = f.render(edits, 200, false);
+        check(isColor(pixelAt(midOut, f.width / 2, f.height / 2), 255, 0, 0), "IrisOut center open at midpoint");
+        check(isColor(pixelAt(midOut, 1, 1), 0, 0, 0), "IrisOut corner covered at midpoint");
+        solid(f.render(edits, 300, false), 0, 0, 0);
+    }
+
+    // LetterboxIn: 0% bars -> ~14% bars -> ~28% bars (center always untouched)
+    {
+        edits.transitions = {{TransitionKind::LetterboxIn, 100, 300}};
+        solid(f.render(edits, 100, false), 255, 0, 0);
+        const auto mid = f.render(edits, 200, false);
+        check(isColor(pixelAt(mid, f.width / 2, 1), 0, 0, 0) &&
+              isColor(pixelAt(mid, f.width / 2, f.height - 2), 0, 0, 0) &&
+              isColor(pixelAt(mid, f.width / 2, f.height / 2), 255, 0, 0),
+              "LetterboxIn midpoint bars");
+        const auto end = f.render(edits, 300, false);
+        const double blkEnd = fractionMatching(end, 0, 0, 0);
+        const double redEnd = fractionMatching(end, 255, 0, 0);
+        check(blkEnd > 0.24 && blkEnd < 0.32 && redEnd > 0.68 && redEnd < 0.76,
+              "LetterboxIn end coverage ~28% bars / ~72% shot");
+    }
+
     std::puts("WARP composition and export readback passed");
     return 0;
 } catch (const std::exception& e) { std::fprintf(stderr,"%s\n",e.what()); return 1; }

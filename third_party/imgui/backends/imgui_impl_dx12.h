@@ -34,6 +34,10 @@ struct ImGui_ImplDX12_InitInfo
     DXGI_COLOR_SPACE_TYPE       OutputColorSpace; // Adapted for VIctory by VIctory contributors: output transfer function.
     DXGI_FORMAT                 DSVFormat;          // DepthStencilView format.
     void*                       UserData;
+    // Adapted for VIctory by VIctory contributors: both made ahead by ImGui_ImplDX12_MakePipeline() with the
+    // same formats. The backend takes a reference of its own.
+    ID3D12RootSignature*        ReadyRootSignature;
+    ID3D12PipelineState*        ReadyPipelineState;
 
     // Allocating SRV descriptors for textures is up to the application, so we provide callbacks.
     // (current version of the backend will only allocate one descriptor, from 1.92 the backend will need to allocate more)
@@ -64,6 +68,8 @@ IMGUI_IMPL_API bool     ImGui_ImplDX12_Init(ID3D12Device* device, int num_frames
 // Use if you want to reset your rendering device without losing Dear ImGui state.
 IMGUI_IMPL_API bool     ImGui_ImplDX12_CreateDeviceObjects();
 IMGUI_IMPL_API void     ImGui_ImplDX12_InvalidateDeviceObjects();
+// Adapted for VIctory by VIctory contributors: what CreateDeviceObjects() makes, on any thread and without a context.
+IMGUI_IMPL_API bool     ImGui_ImplDX12_MakePipeline(ID3D12Device* device, DXGI_FORMAT rtv_format, DXGI_FORMAT dsv_format, DXGI_COLOR_SPACE_TYPE color_space, ID3D12RootSignature** out_root, ID3D12PipelineState** out_pipeline);
 
 // [BETA] Selected render state data shared with callbacks.
 // This is temporarily stored in GetPlatformIO().Renderer_RenderState during the ImGui_ImplDX12_RenderDrawData() call.

@@ -30,7 +30,7 @@ To build the standalone test against an integrated tree, compile tests/entity_tr
 
 ## Controller recording
 
-Shift+F4 saves the retained interval to `%LOCALAPPDATA%/ReplayEditor/clips`. F4 starts or stops a manual take. Manual recording starts a new file part on the first sample at least 45 seconds after the part began so completed media can be copied before the 60-second rings expire. The recorder passes absolute host bounds to the writer. SNAP timestamps and picture timestamps in the file are relative to the first retained sample.
+Shift+F4 saves the retained interval to `%LOCALAPPDATA%/ReplayEditor/clips`. F4 starts or stops a manual take. A manual take is written to a journal while it runs and cut into clips after the stop (docs/recording-cost.md). The recorder passes absolute host bounds to the writer, which collects blocks, pictures and sound itself. SNAP timestamps and picture timestamps in the file are relative to the first retained sample.
 
 PICT v1 contains completed BC1 pictures. If all pictures would exceed the 512 MiB container limit, the writer distributes the available pictures across the cut. WAVE v1 contains a RIFF/WAVE stream of 48 kHz signed 16-bit stereo from the same host interval. The writer omits WAVE when the interval has no buffered PCM. Up to two saves can be in flight. Each worker writes a private staged file and checks the local session again before publishing it to the gallery.
 

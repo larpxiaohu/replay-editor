@@ -4,7 +4,7 @@ The initial source tree at `e30eaf9` contains the project README, notice and GPL
 
 ## Dear ImGui 1.92.5 and the DirectX 12 backend
 
-The overlay vendors the core and backend in `third_party/imgui`. Their license follows.
+The overlay vendors the core and backend in `third_party/imgui`. Their license follows. No typeface is shipped: the editor uses those installed with Windows.
 
 
 The MIT License (MIT)
