@@ -1,6 +1,6 @@
 # Replay Editor 0.9
 
-> **Test version.** Ready to use in [Xiaohu 3.9](https://github.com/larpxiaohu/xiaohu-launcher/releases/tag/v3.9.0): launcher, page **Mods**, **Camera suite**. This repository holds its source. It does nothing useful with Xiaohu 3.8.1 or older.
+> **Test version.** Ready to use in [Xiaohu](https://github.com/larpxiaohu/xiaohu-launcher/releases/latest) 3.9 and newer: launcher, page **Mods**, **Camera suite**. From 3.9.1 on the launcher fetches newer versions of it from here by itself. This repository holds its source. It does nothing useful with Xiaohu 3.8.1 or older.
 >
 > **Keep a copy of your saves** before you try a build of your own. What does not work yet stands in [Known limits](KNOWN-LIMITS.md) and in the [changelog](CHANGELOG.md).
 

@@ -889,6 +889,17 @@ __declspec(noinline) void run_scene_lost(const fs::path& root) {
     assert(!s.director.freecamActive && camera_is_the_games());
 }
 
+// The host's step of a frozen world, for run_anything: late at times, refused at times.
+struct { bool frozen{}, refuses{}, waits{}; int late{}, polls{}; } g_step;
+extern "C" __declspec(dllexport) int32_t xiaohu_frozen_step_v1(float seconds) {
+    if (!g_step.frozen || g_step.refuses) return -1;
+    if (g_step.waits && ++g_step.polls > g_step.late) g_step.waits = false;
+    if (seconds == 0 || g_step.waits) return !g_step.waits;
+    g_step.waits = true;
+    g_step.polls = 0;
+    return 1;
+}
+
 // Anything in any order: what a player presses and what the game does to them. Whatever came
 // before, closing the editor gives everything back: the scene, the clock, the camera, the keys.
 __declspec(noinline) int run_anything(const fs::path& root, const fs::path& ffmpegPath, unsigned seed, int rounds) {
@@ -933,11 +944,11 @@ __declspec(noinline) int run_anything(const fs::path& root, const fs::path& ffmp
     g_host.resetState();
     static bool frozen, clockRefuses;
     frozen = clockRefuses = false;
-    g_host.api1.set_clock = [](uint32_t on, float) -> int32_t { if (clockRefuses) return 0; frozen = on == 1; return 1; };
+    g_host.api1.set_clock = [](uint32_t on, float) -> int32_t { if (clockRefuses) return 0; frozen = g_step.frozen = on == 1; g_step.waits = false; return 1; };
     SetEnvironmentVariableA("REPLAY_EDITOR_TEST_SCRIPT", nullptr);
     auto owned = std::make_unique<ObservingModules>(root / "clips", xiaohu_local_recording_epoch_v1);
     auto* mods = owned.get();
-    const unsigned doings = fs::is_regular_file(ffmpegPath) ? 50 : 46; // films are written only with the real program
+    const unsigned doings = fs::is_regular_file(ffmpegPath) ? 53 : 46; // films are written only with the real program
     mods->exportDefaults.ffmpeg = ffmpegPath;
     mods->exportDefaults.fpsNumerator = 10;
     mods->exportDefaults.fpsDenominator = 1;
@@ -1017,6 +1028,15 @@ __declspec(noinline) int run_anything(const fs::path& root, const fs::path& ffmp
             case 46: case 47: send(Action::exportClip); break;
             case 48: send(Action::exportProject); break;
             case 49: show(1 + int(dice(40))); break;
+            case 50: case 51: // a film of a frozen moment, with its keys, and the world creeping on or not
+                if (!s.frozen.active) { send(Action::toggleFreecam); show(3); }
+                g_step.late = int(dice(6)); g_step.refuses = !dice(5);
+                send(Action::frozenAddMarker); show(2); key('W', true); show(3); key('W', false); send(Action::frozenAddMarker);
+                send(Action::frozenSetDuration, .5);
+                send(Action::frozenSetWorldSpeed, dice(4) * .1);
+                send(Action::frozenExportDolly);
+                break;
+            case 52: show(1); send(Action::closeEditor); break;
             default: Sleep(dice(60)); break;
             }
             show(1 + int(dice(4)));

@@ -1745,7 +1745,14 @@ struct EditingService::Worker {
         done.notify_all();
         thread.join();
     }
+    // What leaves this thread ends the game, and not all of serve() stands behind its own guard:
+    // the lists of commands and pictures grow outside of it.
     void run() {
+        if (safety::attempt([this] { serve(); })) return;
+        safety::disable("the thread that opens and plays clips");
+        done.notify_all();
+    }
+    void serve() {
         using Clock=std::chrono::steady_clock;
         auto last=Clock::now(), refresh=last;
         auto& s=library.s;

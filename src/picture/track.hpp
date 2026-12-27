@@ -156,15 +156,18 @@ class Track {
         std::shared_ptr<std::atomic<uint64_t>> stop;
     };
     void complete(uint64_t frame, ID3D12CommandQueue*, bool success) noexcept;
+    void oldest_done(bool usable) noexcept; // under producer_mutex_, with one that waits
     std::mutex producer_mutex_;
     void process(Slot &);
     void publish(const Slot &, Bytes, bool h264);
     LocalRecordingEpoch current_;
     PTP_WORK work_;
     std::array<Slot, 3> slots_;
-    size_t producer_ = 0, consumer_ = 0;
-    bool pending_ = false;
-    unsigned pendingPresents_ = 0;  // since the frame that waits for its submission
+    // Pictures recorded, those of them the host has told the end of, those the worker is through with.
+    // More than one can wait for the host: with frame generation it records a picture up to half a
+    // frame before it sends it, and that can be longer than a frame before the card is done with it.
+    size_t recorded_ = 0, producer_ = 0, consumer_ = 0;
+    unsigned pendingPresents_ = 0;  // since the oldest frame that waits was the oldest
     bool encoderFaulted_ = false;   // worker only
     unsigned waitFailures_ = 0;     // worker only
     std::atomic<size_t> submitted_{0}, completed_{0};

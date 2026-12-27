@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "picture/track.hpp"
+#include <array>
 #include <cassert>
 #include <dxgi1_4.h>
 using Microsoft::WRL::ComPtr;
@@ -261,6 +262,38 @@ int main(int argc, char** argv) {
     assert(gap && gap->sample(4 * interval - 1));
     assert(!gap->sample(4 * interval) && !gap->sample(5 * interval - 1));
     assert(gap->sample(5 * interval));
+    // The host has sent none of them yet: with frame generation it records a picture ahead.
+    const auto ahead = base + 6 * interval;
+    std::array<uint64_t, 3> frames{};
+    for (unsigned i = 0; i < 3; ++i) {
+        assert(SUCCEEDED(list->Reset(alloc.Get(), nullptr)));
+        frames[i] = ++p.frame;
+        p.timestamp_ns = (ahead + i * interval) * 1000;
+        assert(track.record(true, p, space));
+        assert(SUCCEEDED(list->Close()));
+        ID3D12CommandList *lists[] = {list.Get()};
+        q->ExecuteCommandLists(1, lists);
+    }
+    p.timestamp_ns = (ahead + 3 * interval) * 1000;
+    assert(!track.record(true, p, space)); // Three are all there is room for.
+    // Up to the oldest that waits, and no further, the picture before it stands.
+    {
+        auto waiting = track.snapshot(base + 5 * interval, ahead + interval);
+        assert(waiting.sample(interval - 1) && !waiting.sample(interval));
+    }
+    track.retired(frames[0], true);
+    track.drain();
+    assert(track.snapshot(ahead, ahead + 2 * interval).frames() == 1);
+    // The host says nothing of the second: it ends the run, and the third, of the same run, goes too.
+    track.retired(frames[2], true);
+    track.retired(frames[1], true);
+    track.drain();
+    {
+        auto after = Clip::parse(track.snapshot(ahead, ahead + 3 * interval).serialize());
+        assert(after && after->sample(interval - 1) && !after->sample(interval) && !after->sample(2 * interval));
+    }
+    draw(ahead + 3 * interval, true);
+    assert(track.snapshot(ahead + 3 * interval, ahead + 4 * interval).frames() == 1);
     auto batch = track.snapshot(base + interval, base + 3 * interval);
     assert(batch.frames() == 3);
     for (unsigned i = 0; i < 3; ++i) {

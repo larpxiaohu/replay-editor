@@ -3212,7 +3212,9 @@ bool Controller::frozen_view(uint64_t frame, XiaohuViewPose& view) {
     auto job=std::atomic_load(&frozenExport_);
     const auto index=job ? job->index.load() : 0;
     bool moving=false;
-    if (job && job->generation==generation) {
+    const bool filming=job && job->generation==generation;
+    hold_player(filming && job->worldSpeed>0.f);
+    if (filming) {
         moving=!world_stands_at(*job,index);
         (void)hotkeys_.input.take_flight_input(generation);
         auto sample=replay_editor::markers::evaluate(job->markers,job->start+index*job->secondsPerFrame,{},job->spline);

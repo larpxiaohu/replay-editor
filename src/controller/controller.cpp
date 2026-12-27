@@ -595,6 +595,8 @@ bool Controller::attach(const XiaohuModApi& api) {
         GetProcAddress(GetModuleHandleW(nullptr), "xiaohu_picture_pass_v1"));
     if (!frozenStep_) frozenStep_ = reinterpret_cast<XiaohuFrozenStep>(
         GetProcAddress(GetModuleHandleW(nullptr), "xiaohu_frozen_step_v1"));
+    if (!frozenHold_) frozenHold_ = reinterpret_cast<XiaohuFrozenHold>(
+        GetProcAddress(GetModuleHandleW(nullptr), "xiaohu_frozen_hold_v1"));
     refresh_host_apis(/*allowInlineSubscribe=*/true);
     auto* v3 = discoverApi_ ? reinterpret_cast<const XiaohuModApiV3*>(discoverApi_(3)) : nullptr;
     const XiaohuModApiV3* effectiveV3 = nullptr;

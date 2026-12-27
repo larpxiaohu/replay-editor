@@ -257,6 +257,17 @@ bool Controller::world_stands_at(FrozenExport& job, uint64_t index) {
     return false;
 }
 
+// Said for every view. While a film with a World speed is made the player goes on with what was
+// held when the world stopped (aim, fire, walking, gas): the title gets it from the host, the
+// editor sees the pad as it is. Without a word the host lets it go by itself.
+void Controller::hold_player(bool hold) {
+    if (!frozenHold_ || (!hold && !holdsPlayer_)) return;
+    const bool held = frozenHold_(hold ? 1 : 0) == 1;
+    if (hold && !holdsPlayer_ && held)
+        log_host("ReplayEditor: what the player held when the world stopped stays held while this film is made.");
+    holdsPlayer_ = hold;
+}
+
 void Controller::frozen_toggle_preview() {
     if (frozenPreviewing_.load()) {
         frozenPreviewing_.store(false);
@@ -291,7 +302,9 @@ bool Controller::export_frozen_dolly() {
         return false;
     }
     const uint64_t gen = generation_.load();
-    if (!gen || sceneActive_.load()) {
+    // The cameras of 3D Replay and the Director fly, too. Without a frozen world there is no picture
+    // for this film: it never ended, and kept the scene it was started in.
+    if (!gen || !frozenEpoch_.load() || sceneActive_.load() || directorActive_.load()) {
         model_.status = "Freeze camera must be active to export a frozen dolly.";
         return false;
     }

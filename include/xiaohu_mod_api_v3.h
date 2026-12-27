@@ -44,6 +44,16 @@ typedef struct XiaohuModApiV3 {
    Returns 1 = noted, or none waits; 0 = one still waits, ask again; -1 = refused. The end of
    the freeze takes back a step that still waits. */
 typedef int32_t (*XiaohuFrozenStep)(float seconds);
+/* Optional executable export xiaohu_frozen_hold_v1. Older hosts lack it: resolve by name.
+   While this mod makes a film of the world it holds still, step by step: hold = 1, said anew
+   for each view of the film, gives the title what the player held when the world was stopped
+   (aim, fire, walking, throttle, brake, steering) in place of a pad at rest. 0, or about half
+   a second without a word, lets it go. The mod's own on_input sees the pad as it is all along.
+   Gone for good, until the next freeze, when the window loses the focus, a pad goes, the
+   host's menu opens, or the player dies, changes seats or is no longer in play.
+   Same callbacks as xiaohu_frozen_step_v1. Returns 1 = handed out; 0 = nothing is, or nothing
+   was held; -1 = refused. */
+typedef int32_t (*XiaohuFrozenHold)(uint32_t hold);
 #ifdef __cplusplus
 }
 #endif

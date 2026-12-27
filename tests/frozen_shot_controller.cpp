@@ -36,6 +36,8 @@ float stepWanted{};
 double worldGone{};
 unsigned stepsTaken{}, stepsAsked{};
 bool stepsRefused{};
+bool playerHolds{};
+unsigned holdsSaid{}, letGo{};
 unsigned cleanFrames{};
 std::mutex logMutex;
 std::vector<std::string> logLines;
@@ -191,10 +193,19 @@ extern "C" __declspec(dllexport) int32_t xiaohu_frozen_step_v1(float seconds) {
     if (!paused || stepsRefused) return -1;
     if (seconds == 0) return stepWanted == 0;
     assert(seconds >= 1.f / 3001 && seconds <= 1.f / 30);
+    assert(playerHolds); // before the world goes on, not after
     if (stepWanted != 0) return 0;
     stepWanted = seconds;
     ++stepsAsked;
     return 1;
+}
+
+// What the player held at the freeze: handed to the title on the editor's word.
+extern "C" __declspec(dllexport) int32_t xiaohu_frozen_hold_v1(uint32_t hold) {
+    if (!paused) return -1;
+    hold ? ++holdsSaid : ++letGo;
+    playerHolds = hold != 0;
+    return hold ? 1 : 0;
 }
 
 int wmain(int argc, wchar_t** argv) {
@@ -275,10 +286,16 @@ int wmain(int argc, wchar_t** argv) {
             assert(std::fabs(worldGone - 11 * .25 / 24) < 1e-5);
             for (int i = 0; i < 12; ++i)
                 assert(std::fabs(pixels[i * 3] - i * .25 / 24 * 8 * 255) < 5);
+            // The player went on with what they held, said for each view, until the film was made.
+            assert(holdsSaid >= 12 && hasLog("what the player held when the world stopped stays held"));
+            for (int i = 0; i < 4; ++i) warp.step(5);
+            assert(!playerHolds && letGo == 1);
+            const unsigned said = holdsSaid;
             // Nothing goes on once the film is made, nor while the path is played.
             c.submit({ui::Action::frozenTogglePreview});
             for (int i = 0; i < 20; ++i) warp.step(5);
             assert(modules->lastSnapshot.frozen.previewing && stepsAsked == 11);
+            assert(holdsSaid == said && letGo == 1);
             assert(modules->lastSnapshot.frozen.canSlow && modules->lastSnapshot.frozen.worldSpeed == .25f);
             c.submit({ui::Action::frozenTogglePreview});
             // 6 % of a 240th of a second is less than the title's shortest step: what is due
@@ -301,6 +318,8 @@ int wmain(int argc, wchar_t** argv) {
             modules->exportDefaults.fpsNumerator = 24;
             filmed();
             assert(stepsAsked == 70 && hasLog("the host refused a step of the frozen world"));
+            for (int i = 0; i < 4; ++i) warp.step(5);
+            assert(!playerHolds && letGo == 3);
             fs::remove_all(workDir);
             return 0;
         }
@@ -313,6 +332,7 @@ int wmain(int argc, wchar_t** argv) {
         assert(!mkv.empty());
         assert(verifyExportedDollyPixels(ffmpeg, mkv, workDir));
         assert(!stepsAsked && !modules->lastSnapshot.frozen.worldSpeed); // untouched: the world stands
+        assert(!holdsSaid && !letGo); // and the title's pad rests
         fs::remove_all(workDir);
         return 0;
     }

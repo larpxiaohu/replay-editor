@@ -49,9 +49,11 @@ std::shared_future<Shared> begin(ID3D12Device* raw, DXGI_FORMAT format, DXGI_COL
     auto promise = std::make_shared<std::promise<Shared>>();
     auto future = promise->get_future().share();
     ComPtr<ID3D12Device> device = raw;
-    auto work = [promise, device, format, color] {
+    // Made here, not on the thread: short of memory it is this picture that goes without,
+    // while an exception that leaves the thread would end the game.
+    auto result = std::make_shared<Kit>();
+    auto work = [promise, result, device, format, color] {
         const auto start = Clock::now();
-        auto result = std::make_shared<Kit>();
         safety::guard([&] {
             if (auto hook = before_pipelines.load()) hook();
             result->result = make(device.Get(), format, color, *result);
@@ -60,12 +62,12 @@ std::shared_future<Shared> begin(ID3D12Device* raw, DXGI_FORMAT format, DXGI_COL
         log_line("ReplayEditor overlay: pipelines %s in %lld ms, off the present (format %d, color space %d)",
                  SUCCEEDED(result->result) ? "ready" : "FAILED", static_cast<long long>(ms),
                  static_cast<int>(format), static_cast<int>(color));
-        promise->set_value(std::move(result));
+        promise->set_value(result);
     };
     try {
         std::thread(work).detach();
     } catch (...) {
-        promise->set_value(std::make_shared<Kit>());
+        promise->set_value(result);
     }
     return future;
 }

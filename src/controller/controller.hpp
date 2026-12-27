@@ -387,6 +387,7 @@ private:
     std::atomic<bool> resumeNative_{false};
     bool frozen_view(uint64_t frame, XiaohuViewPose&);
     bool world_stands_at(FrozenExport& job, uint64_t index);
+    void hold_player(bool hold);
     bool recent_view() const;
     bool release_freeze();
     void toggle_freeze();
@@ -559,6 +560,8 @@ private:
     double frozenDurationSeconds_{4.0};
     float frozenWorldSpeed_{}; // only while the film is made; 0 again with every freeze
     XiaohuFrozenStep frozenStep_{};
+    XiaohuFrozenHold frozenHold_{};
+    bool holdsPlayer_{}; // the view thread's own
     bool frozenBannerVisible_{true};
     bool frozen_ui_hovered_{false};
     bool prevKeyM_{false}, prevKeyP_{false}, prevKeyH_{false};

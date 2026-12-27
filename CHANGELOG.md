@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.9.1, test version (27 December 2026)
+
+Comes with Xiaohu 3.9.1, and through the launcher's own update of the camera suite.
+
+- **World speed keeps you going.** What you hold when the world stops with Ctrl+F2 (aim, fire, walk, sprint, gas, brake, steering) stays held while the video is made, so a burst of shots goes on in slow motion. Before, the player lowered the gun.
+- **A train nearby no longer hangs the game** after the world stood still (mended in Xiaohu 3.9.1 itself).
+- **Even pictures with frame generation** while the camera suite is on.
+- **Wheels turn** on the cars of a 3D Replay, and their lights are those of the recording.
+- **Frozen Shot** also begins with nothing but sky in the picture.
+- Recordings with frame generation lose no pictures at low frame rates.
+- Street things such as cones no longer stand there twice in a 3D Replay.
+
 ## 0.9.0, test version (27 December 2026)
 
 Comes with Xiaohu 3.9 as the folder `camera-suite`, and works with that version alone. Off until it is switched on.

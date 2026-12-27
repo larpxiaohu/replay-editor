@@ -91,8 +91,9 @@ void ExportWorker::stop(std::string reason) noexcept {
     {
         std::lock_guard lock(jobLifetime_);
         if (ending_.load() || cancel_.load()) return;
-        reason_ = reason;
-        if (job_) job_->requestStop(std::move(reason));
+        // Short of memory the words are lost, not the game: nothing may leave here.
+        safety::attempt([&] { reason_ = reason; });
+        if (job_) safety::attempt([&] { job_->requestStop(std::move(reason)); });
         ending_.store(true);
     }
     SetEvent(wake_);

@@ -296,28 +296,20 @@ bool Track::record(bool armed, const XiaohuPresent &p, DXGI_COLOR_SPACE_TYPE spa
         active_.reset();
         return false;
     }
-    if (pending_ && ++pendingPresents_ > 120) {
-        // The host never said what became of this frame. Give the picture up, or
-        // there would be none for the rest of the session.
-        auto &lost = slots_[producer_ % slots_.size()];
-        lost.usable = false;
-        lost.stop->store(std::min(lost.time, lost.stop->load()));
-        if (active_ == lost.stop) active_.reset();
-        pending_ = false;
-        submitted_.store(++producer_);
-        SubmitThreadpoolWork(work_);
-    }
-    if (!current_ || pending_) return false;
+    // The host never said what became of this frame. Give the picture up, or
+    // there would be none for the rest of the session.
+    if (recorded_ != producer_ && ++pendingPresents_ > 120) oldest_done(false);
+    if (!current_) return false;
     // Present times wander; a quarter of the spacing keeps 30 a second at 30.
     if (const auto spacing = min_interval_us_.load(std::memory_order_relaxed)) {
         const auto time = p.timestamp_ns / 1000;
         if (last_epoch_ && time > last_time_ && time - last_time_ < spacing - spacing / 4) return false;
     }
-    if (producer_ - completed_.load() >= slots_.size()) {
+    if (recorded_ - completed_.load() >= slots_.size()) {
         missed_.fetch_add(1, std::memory_order_relaxed); // The worker is behind: this picture is lost, no wait.
         return false;
     }
-    auto &slot = slots_[producer_ % slots_.size()];
+    auto &slot = slots_[recorded_ % slots_.size()];
     if (slot.retired)
         return false;
     try {
@@ -349,8 +341,8 @@ bool Track::record(bool armed, const XiaohuPresent &p, DXGI_COLOR_SPACE_TYPE spa
         slot.frame = p.frame;
         last_time_ = slot.time = time;
         last_epoch_ = slot.epoch = epoch;
-        pending_ = true;
-        pendingPresents_ = 0;
+        if (recorded_ == producer_) pendingPresents_ = 0;
+        ++recorded_;
         return true;
     } catch (...) {
         slot.capture = {};
@@ -365,17 +357,24 @@ void Track::retired(uint64_t frame, bool success) noexcept {
 }
 void Track::complete(uint64_t frame, ID3D12CommandQueue* queue, bool success) noexcept {
     std::lock_guard lock(producer_mutex_);
-    if (!pending_)
+    size_t at = producer_;
+    while (at != recorded_ && slots_[at % slots_.size()].frame != frame) ++at;
+    if (at == recorded_ || (queue && queue != slots_[at % slots_.size()].queue.Get()))
         return;
+    // The host tells them in order: of an older one nothing more will come.
+    while (producer_ != at) oldest_done(false);
+    oldest_done(success);
+}
+// One that failed ends its run of pictures. A picture recorded behind it before that was known
+// goes with it.
+void Track::oldest_done(bool usable) noexcept {
     auto &slot = slots_[producer_ % slots_.size()];
-    if (frame != slot.frame || (queue && queue != slot.queue.Get()))
-        return;
-    slot.usable = success;
-    if (!success) {
+    slot.usable = usable;
+    if (!usable) {
         slot.stop->store(std::min(slot.time, slot.stop->load()));
         if (active_ == slot.stop) active_.reset();
     }
-    pending_ = false;
+    pendingPresents_ = 0;
     submitted_.store(++producer_);
     SubmitThreadpoolWork(work_);
 }
@@ -513,7 +512,7 @@ Clip Track::snapshot(uint64_t begin, uint64_t end) {
     uint64_t pendingTime = UINT64_MAX;
     {
         std::lock_guard lock(producer_mutex_);
-        if (pending_) {
+        if (recorded_ != producer_) {
             const auto& slot = slots_[producer_ % slots_.size()];
             pendingSegment = slot.stop;
             pendingTime = slot.time;

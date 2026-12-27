@@ -699,7 +699,8 @@ void EditorUi::drawFrozenShotHud(const Snapshot& s, Services& api, bool open) {
             }
             if (f.worldSpeed > 0)
                 xh::note(t("frozen.world_note",
-                    "Only while the video is made: what has begun goes on this slowly, and nobody steers you. "
+                    "Only while the video is made: what has begun goes on this slowly, and you keep holding "
+                    "what you held when the world stopped (aim, fire, walk, gas). "
                     "Play shows the camera path alone. The next video begins where this one ended."));
         }
         if (xh::button(t("frozen.add_marker", "Set a camera point")))
