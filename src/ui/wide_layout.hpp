@@ -4,6 +4,8 @@
 // holds the panels, so that keys and controller walk from one to the next.
 // Included by editor_ui.cpp only (it uses that file's small helpers).
 #pragma once
+#include <cstring>
+#include <utility>
 
 namespace replay_editor::ui {
 namespace {
@@ -74,7 +76,9 @@ void EditorUi::drawWide(const Snapshot& s, Services& api, const Clip* clip) {
     const auto* view = ImGui::GetMainViewport();
     const float em = ImGui::GetFontSize(), u = xh::unit(), margin = em * .75f, gap = em * .6f;
     const ImVec2 from = view->WorkPos, size = view->WorkSize;
-    if (!wasWide_) { lineHeight_ = wantedHeight_ = 0; wasWide_ = true; }
+    // The message stands at the end of a panel that scrolls. A new one is also said over the picture.
+    if (!wasWide_) { lineHeight_ = wantedHeight_ = 0; wasWide_ = true; statusSeen_ = s.status; statusAt_ = -10; }
+    else if (statusSeen_ != s.status) { statusSeen_ = s.status; statusAt_ = ImGui::GetTime(); }
     ImGui::SetNextWindowPos(from, ImGuiCond_Always);
     ImGui::SetNextWindowSize(size, ImGuiCond_Always);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{0, 0});
@@ -140,13 +144,13 @@ void EditorUi::drawWide(const Snapshot& s, Services& api, const Clip* clip) {
             one(w.films, Page::movies);
 
             const bool film = now == Page::projects && s.activeProject, cam = now == Page::edit && clip;
-            const char* make = film ? w.exportFilm : w.exportClip;
+            const char* make = s.exporting ? t("export.cancel", "Cancel export") : film ? w.exportFilm : w.exportClip;
             float x = end - frame; // from the right end: close, help, export, settings, the recording
             const float closeAt = x;
             x -= frame + 4 * u;
             const float helpAt = x;
             float exportAt = 0;
-            if (film || cam) exportAt = x -= xh::text_size(make).x + ImGui::GetStyle().FramePadding.x * 2 + 9 * u;
+            if (film || cam || s.exporting) exportAt = x -= xh::text_size(make).x + ImGui::GetStyle().FramePadding.x * 2 + 9 * u;
             const float settingsAt = x -= tab_width(w.settings) + 9 * u;
             if (s.recording) {
                 char clock[24];
@@ -164,8 +168,10 @@ void EditorUi::drawWide(const Snapshot& s, Services& api, const Clip* clip) {
             if (tab(w.settings, now == Page::settings, api.settingsDraft() != nullptr)) go(Page::settings);
             if (exportAt > 0) {
                 ImGui::SetCursorScreenPos({exportAt, at.y});
-                ImGui::BeginDisabled(film && s.segments.empty());
-                if (xh::button(make, {0, 0}, cam && s.guideVisible ? xh::Kind::normal : xh::Kind::primary))
+                ImGui::BeginDisabled(film && s.segments.empty() && !s.exporting);
+                const bool pressed = xh::button(make, {0, 0}, s.exporting ? xh::Kind::danger : cam && s.guideVisible ? xh::Kind::normal : xh::Kind::primary);
+                if (stopExport(api, s.exporting, pressed && s.exporting)) api.submit({Action::stop});
+                else if (pressed && !s.exporting)
                     api.submit(film ? Command{Action::exportProject, 0, 0, 0., {}, s.activeProject}
                                     : Command{Action::exportClip, clip->id, 0, 0., {}, s.activeProject, s.activeSegment});
                 ImGui::EndDisabled();
@@ -185,13 +191,23 @@ void EditorUi::drawWide(const Snapshot& s, Services& api, const Clip* clip) {
         const float top = barBottom_ + gap;
         const bool film = now == Page::projects && s.activeProject && !s.segments.empty(), cam = now == Page::edit && clip;
         const auto tail = [&] { // what the controller's buttons do, and what happened last
-            if (!s.status.empty()) ImGui::TextWrapped("%s", sayStatus(api, s.status).c_str());
+            statusLine(s, api);
         };
         if (film || cam) {
             // ---- the time line along the lower edge, as high as it needs
             const float most = size.y * .5f, wanted = lineHeight_ > 0 ? lineHeight_ : em * 14;
             const float height = std::min(most, wanted), lineTop = from.y + size.y - margin - height;
             const float side = std::min(em * 23.5f, size.x * .34f);
+            // With the pad the time line lay behind thirty presses down the panel. A press to the
+            // left that finds nothing more there leads to it.
+            const auto& g = *GImGui;
+            bool toLine = std::exchange(leftFrom_, 0) == g.NavId && g.NavId && ImGui::GetIO().NavVisible;
+            if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft, false) || ImGui::IsKeyPressed(ImGuiKey_LeftArrow, false)) {
+                bool chosen = false;
+                for (const auto* w = g.NavWindow; w; w = w->ParentWindow) chosen |= std::strstr(w->Name, "/##chosen") != nullptr;
+                if (chosen && !widgetOwnedCancel_ && !g.ActiveId) leftFrom_ = g.NavId;
+                toLine = false;
+            }
             // ---- what is chosen, at the right
             if (panel("##chosen", {right - side, top}, {side, lineTop - gap - top})) {
                 if (film) {
@@ -219,6 +235,7 @@ void EditorUi::drawWide(const Snapshot& s, Services& api, const Clip* clip) {
             }
             ImGui::EndChild();
             if (panel("##line", {left, lineTop}, {right - left, height})) {
+                if (toLine) ImGui::SetKeyboardFocusHere();
                 if (film) { filmTools(s, api); filmLine(s, api, true); }
                 else timeline(*clip, s, api, 1);
                 const auto& laid = ImGui::GetCurrentWindow()->DC;
@@ -244,6 +261,8 @@ void EditorUi::drawWide(const Snapshot& s, Services& api, const Clip* clip) {
         widgetOwnedCancel_ = ImGui::IsAnyItemActive() || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
     }
     ImGui::End();
+    if (((page_ == Page::projects && s.activeProject) || page_ == Page::edit) && s.toast.empty() && ImGui::GetTime() - statusAt_ < 5)
+        drawToast(sayStatus(api, s.status));
     if (!open) leave(s, api);
 }
 }

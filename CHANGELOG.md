@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.9.0, test version (26 December 2026)
+## 0.9.0, test version (27 December 2026)
 
-Needs the camera interface of Xiaohu 3.9, which is not released yet. Source only.
+Comes with Xiaohu 3.9 as the folder `camera-suite`, and works with that version alone. Off until it is switched on.
 
 - **New design.** Pages across the top, the film strip along the bottom, settings on the right, the picture free in the middle. Mouse, keyboard and controller.
 - **3D Replay.** Play a recording back as a real scene: fly around it, set camera keys, follow people and cars, save stills and films.
@@ -11,13 +11,17 @@ Needs the camera interface of Xiaohu 3.9, which is not released yet. Source only
 - **Film.** Several clips as one film: cuts on the beat of a song, transitions, titles, sound lanes.
 - **Recording.** An even 30 samples a second, takes of any length, a rolling buffer that can be switched on, and far less work on a busy processor.
 - **Camera path and people belong to the same moment** in films and in the live replay, so a car no longer jumps back and forth by one step.
+- **World speed.** In a Frozen Shot the world can creep on at 4, 6, 12 or 25 % while the video is made: slow motion that stays smooth on any PC.
+- **19 ready-made animations** in the Director that really are in this game.
 
 ### Known to be unfinished
 
-- People in a 3D Replay: loose clothes and long hair can stand off the body. Recordings made with older versions do not hold the clothes, so people wear others there.
-- Car wheels do not turn in a 3D Replay, and people far away slide.
-- A Frozen Shot far from the player, saves after a scene, and living people beside a paused scene are not tested enough.
-- Not tested in the game as a whole in this state. It compiles, and 133 of its 141 offline tests pass. The eight others: controller navigation and texts of the new pages, one colour look, one Director start, and four full recordings with export.
+- People far away slide in a 3D Replay, the wheels of moving cars do not turn, and some parked cars come back in another colour.
+- Smoke, fire and broken pieces are not played back.
+- Frozen Shot does not start while only sky is in the picture.
+- In the Director, hands stay empty for phone, cigarette and drink.
+- Recordings made with versions before 0.9 do not hold the clothes, so people wear others there.
+- Tried on one PC with an NVIDIA card. AMD and Intel cards are not tried.
 
 ## 0.1.0 — first-playable candidate
 

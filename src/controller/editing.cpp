@@ -475,10 +475,10 @@ class Library {
         }
         out->error.clear();
         out->targets.index(out->clip);
-        tracks::SceneTrack parsed;
-        if (tracks::SceneTrack::parse(out->clip, parsed) && !parsed.empty()) {
-            parsed.share_prop_motion(out->targets.scene_track());
-            out->scene = std::make_shared<const tracks::SceneTrack>(std::move(parsed));
+        out->scene = out->targets.shared_scene_track();
+        if (out->scene) { // the Director's lists look here as soon as the clip is open
+            out->scene->prefetch(out->scene->duration_us() / 2);
+            out->scene->prefetch(0);
         }
         return out;
     }
@@ -512,6 +512,7 @@ class Library {
         if (scene == s.nextSceneTrack && std::abs(s.nextSceneSeconds - s.segments[next].inSeconds) < 1e-6) return;
         s.nextSceneTrack = scene;
         s.nextSceneSeconds = s.segments[next].inSeconds;
+        if (scene) scene->prefetch(scene_us(s.nextSceneSeconds));
         std::optional<format::MarkerPath> path;
         std::string ignored;
         format::read_marker_path(project.clips[next], path, ignored);
@@ -740,6 +741,17 @@ class Library {
         }
     }
 
+    static uint64_t scene_us(double seconds) {
+        return uint64_t(std::max<long long>(0, std::llround(seconds * 1e6)));
+    }
+    // A 3D recording lies in blocks of two seconds. Whoever comes first to a new one decodes it,
+    // and that was Present, once every two seconds of a clip that plays.
+    void read_scene_ahead() {
+        if (!s.playing || !sceneTrack) return;
+        const double ahead = 1.5 * std::max(1., s.playbackPercent * .01);
+        sceneTrack->prefetch(scene_us(std::min(s.playheadSeconds + ahead, s.trimEndSeconds)));
+    }
+
     // ---- the recorded picture, for clips without a 3D recording
     void forget_pictures() {
         pictures.reset();
@@ -920,7 +932,8 @@ class Library {
             else next=load_clip(path);
             ahead.reset();
             if (aheadFile==path) aheadFile.clear();
-            require(next->error.empty(),next->error);
+            // Of several clips the player has to know which one. Archived ones are gone from the folder.
+            require(next->error.empty(),segment ? "Could not open project clip "+path.filename().u8string()+": "+next->error : next->error);
         }
         const format::Clip& opened = same ? source : next->clip;
         format::ProjectClip base;
@@ -1063,7 +1076,13 @@ public:
     bool rebase{}; // reading held us up: the time that went by was not played
     bool unsaved() const { return clipDirty || projectDirty; }
     explicit Library(fs::path dir): root(std::move(dir)), desk(root / "clips") {}
-    void after_work() { read_picture(); }
+    void after_work() { read_picture(); read_scene_ahead(); }
+    void read_scene(double seconds, double reach) {
+        if (!sceneTrack) return;
+        const double most = sceneTrack->duration_us() * 1e-6;
+        for (double t = std::max(0., seconds - reach); t < std::min(seconds + reach, most) + .5; t += .25)
+            sceneTrack->prefetch(scene_us(std::min({t, seconds + reach + .25, most})));
+    }
     bool wants_waking() const { return s.activeProject != 0 || movieSoundJob.valid() || aheadJob.valid(); }
     void stop_preview() {
         if (previewPlaying) {
@@ -1148,6 +1167,9 @@ public:
                 currentCov.emplace(key, prevCov->second);
             } else {
                 CoverageEntry ce{e.modified, false, -1.f, false};
+                // Just saved, or held by a virus scanner: what could not be read is asked again.
+                // Remembered, the clip had neither picture nor 3D scene until the next start.
+                if (!std::ifstream(e.file, std::ios::binary)) ce.modified = {};
                 picture::inspect_file_coverage(e.file, ce.hasPicture, ce.percent);
                 ce.hasSceneTrack = tracks::SceneTrack::inspect_file_has_scene_track(e.file);
                 currentCov.emplace(key, ce);
@@ -1307,7 +1329,7 @@ public:
         case A::openClip: autosave(); closeMovie(); s.film.playing=s.film.waiting=false; openClip(c.clip,0); break;
         case A::refreshMovies: autosave(); scan(); break;
         case A::openExportsFolder:
-            require(movies::open_folder(movies::exports_directory(root), error), error);
+            require(movies::open_folder(c.choice==1 ? root/"stills" : movies::exports_directory(root), error), error);
             break;
         case A::showMovieInFolder: {
             // Without a selection: the film that was finished last.
@@ -1385,7 +1407,7 @@ public:
         }
         case A::saveProject:
             require(format::save(file(c.project,gallery::Kind::project),project,error),error);
-            projectDirty=false; break;
+            projectDirty=false; s.status="Project saved."; break;
         case A::renameProject: {
             require(s.activeProject != 0, "Select a project.");
             std::string name = c.text;
@@ -1399,10 +1421,23 @@ public:
             }
             const auto oldPath = file(s.activeProject, gallery::Kind::project);
             const auto newPath = oldPath.parent_path() / fs::u8path(name + format::project_extension);
-            if (newPath != oldPath) {
+            std::error_code same;
+            const bool letters = newPath != oldPath && fs::equivalent(newPath, oldPath, same) && !same; // only capitals differ
+            if (newPath != oldPath && !letters) {
                 require(!fs::exists(newPath), "A project with that name already exists.");
             }
             project.name = name;
+            if (letters) {
+                require(format::save(oldPath, project, error), error);
+                fs::rename(oldPath, newPath);
+                const ui::Id id = s.activeProject;
+                paths.erase(oldPath);
+                paths[newPath] = id;
+                publishProject(false);
+                scan();
+                s.status = "Project renamed to " + name + ".";
+                break;
+            }
             require(format::save(newPath, project, error), error);
             if (newPath != oldPath) {
                 std::error_code ec;
@@ -1430,7 +1465,7 @@ public:
             require(format::load(path,loaded,error),error);
             const auto range=clip_range(loaded);
             remember_film();
-            require(projects::insert(project,segmentIds.size(),path.filename(),range.second-range.first,error),error);
+            if (!projects::insert(project,segmentIds.size(),path.filename(),range.second-range.first,error)) { filmUndo.pop_back(); throw std::runtime_error(error); }
             auto& added=project.clips.back();
             added.raw_duration_ms=loaded.duration_ms;
             added.in_ms=range.first;
@@ -1475,7 +1510,11 @@ public:
         }
         case A::openSegment: case A::moveSegment: case A::duplicateSegment: case A::splitSegment: case A::removeSegment: {
             auto i=index(c.segment);
+            // A step that fails leaves nothing to undo behind.
+            const size_t steps=filmUndo.size();
+            auto undone=filmRedo;
             if (c.action!=A::openSegment) remember_film();
+            try {
             if (c.action==A::openSegment) { s.film.playing=s.film.waiting=false; if (!s.activeSegment) autosave(); openClip(s.segments[i].clip,c.segment); }
             else if (c.action==A::moveSegment) {
                 require(c.value==1 || c.value==-1,"Invalid segment move.");
@@ -1498,6 +1537,10 @@ public:
                     }
                 }
                 segmentIds.insert(segmentIds.begin()+i+1,++serial);
+            }
+            } catch (...) {
+                if (filmUndo.size()>steps) { filmUndo.pop_back(); filmRedo=std::move(undone); }
+                throw;
             }
             updateSegments(); break;
         }
@@ -1554,6 +1597,10 @@ public:
                     next.erase(next.begin()+i);
                 }
                 push_undo();
+                // The film page undoes whole states of the project. A title it did not know of
+                // vanished together with the step before it.
+                const bool ofFilm=s.activeSegment!=0;
+                if (ofFilm) remember_film();
                 try {
                     auto& tracks=s.activeSegment ? project.clips[index(s.activeSegment)].edits : source.tracks;
                     format::store_cues(tracks,next);
@@ -1561,6 +1608,7 @@ public:
                     if (s.activeSegment) publishProject(false);
                 } catch (...) {
                     undoStack.pop_back();
+                    if (ofFilm) filmUndo.pop_back();
                     s.canUndo = !undoStack.empty();
                     throw;
                 }
@@ -1627,7 +1675,7 @@ public:
                 s.status = "Thumbnail updated from current frame.";
                 break;
             }
-            case A::saveClip: saveClip(); (s.activeSegment ? projectDirty : clipDirty)=false; break;
+            case A::saveClip: saveClip(); (s.activeSegment ? projectDirty : clipDirty)=false; s.status="Clip edits saved."; break;
             case A::setTrimStart: case A::setTrimEnd: {
                 double first=c.action==A::setTrimStart ? c.value : s.trimStartSeconds;
                 double last=c.action==A::setTrimEnd ? c.value : s.trimEndSeconds;
@@ -1638,7 +1686,7 @@ public:
                     const auto now=std::chrono::steady_clock::now();
                     pushed=c.action!=lastTrim || now-lastTrimTime>700ms || undoStack.empty() ||
                         undoStack.size()!=lastTrimDepth || !redoStack.empty();
-                    if (pushed) push_undo();
+                    if (pushed) { push_undo(); if (s.activeSegment) remember_film(); }
                     else (s.activeSegment ? projectDirty : clipDirty)=true;
                     lastTrim=c.action; lastTrimTime=now; lastTrimDepth=undoStack.size();
                 }
@@ -1652,7 +1700,7 @@ public:
                     }
                     s.trimStartSeconds=first; s.trimEndSeconds=last;
                 } catch (...) {
-                    if (pushed) undoStack.pop_back();
+                    if (pushed) { undoStack.pop_back(); if (s.activeSegment) filmUndo.pop_back(); }
                     s.canUndo = !undoStack.empty();
                     throw;
                 }
@@ -1682,6 +1730,8 @@ struct EditingService::Worker {
     uint64_t queued{}, publishedEdits{};
     uint64_t scanRequested{}, scanCompleted{};
     std::vector<ui::Command> pending;
+    std::optional<std::pair<double,double>> sceneWanted; // moment and reach, of the open clip
+    bool sceneUnused{};
     std::optional<ui::Snapshot> published;
     std::vector<EditingService::StillEvent> stillEvents;
     std::optional<freecam::camera::Pose> pose;
@@ -1699,18 +1749,34 @@ struct EditingService::Worker {
         using Clock=std::chrono::steady_clock;
         auto last=Clock::now(), refresh=last;
         auto& s=library.s;
+        // Whoever lets go of a recording last frees it, and that takes tens of milliseconds for a
+        // full street. This thread keeps every one it gave away until nobody else has it, so that it
+        // is never a picture of the game at a film's cut.
+        std::vector<std::shared_ptr<const tracks::SceneTrack>> given;
         for (;;) {
             std::vector<ui::Command> work;
             uint64_t targetScan=0;
             bool forceScan=false;
+            std::optional<std::pair<double,double>> scenePart;
+            bool forget=false;
             {
                 std::unique_lock lock(mutex);
                 signal.wait_until(lock,(s.playing || s.moviePlaying) ? std::min(refresh,last+16ms)
                     : library.wants_waking() ? std::min(refresh,last+200ms) : refresh,[&]{
-                    return stopping || !pending.empty() || scanRequested!=scanCompleted;
+                    return stopping || !pending.empty() || sceneWanted || sceneUnused || scanRequested!=scanCompleted;
                 });
                 if (stopping && pending.empty()) { library.stop_preview(); return; }
                 work.swap(pending);
+                // A save writes the whole clip (0.4 s for 134 MB). What was asked before it is shown first:
+                // closing the editor stops a clip and saves it, and until the stop is known the
+                // clip holds the game's camera.
+                const auto save=std::find_if(work.begin(),work.end(),[](const ui::Command& c){return c.action==A::saveEdits;});
+                if (save!=work.begin() && save!=work.end()) {
+                    pending.assign(std::make_move_iterator(save),std::make_move_iterator(work.end()));
+                    work.erase(save,work.end());
+                }
+                scenePart.swap(sceneWanted);
+                forget=std::exchange(sceneUnused,false);
                 if (scanRequested!=scanCompleted) {
                     targetScan=scanRequested;
                     forceScan=true;
@@ -1723,7 +1789,12 @@ struct EditingService::Worker {
             // This is our own thread. Anything that leaves it ends the game.
             const bool sound=safety::attempt([&] {
             try { library.advance(std::chrono::duration<double>(now-last).count()); }
-            catch (const std::exception& e) { s.playing=false; s.moviePlaying=false; s.status=e.what(); }
+            catch (const std::exception& e) {
+                // A film whose next clip cannot be read is over. It stood still, without a word, and without the editor.
+                s.playing=s.film.playing=s.film.waiting=false;
+                s.moviePlaying=false;
+                s.status=e.what();
+            }
             last=library.rebase ? Clock::now() : now;
             library.rebase=false;
             if (forceScan || now>=refresh) {
@@ -1735,7 +1806,9 @@ struct EditingService::Worker {
                 catch(const std::exception& e) { s.status=e.what(); }
             }
             if (library.rebase) { last=Clock::now(); library.rebase=false; }
-            try { library.after_work(); }
+            // Freeing it takes 12 to 38 ms for a full street: here, not in a picture of the game.
+            if (const auto track=forget ? library.active_scene_track() : nullptr) track->forget_decoded();
+            try { library.after_work(); if (scenePart) library.read_scene(scenePart->first,scenePart->second); }
             catch(const std::exception& e) { s.status=e.what(); }
             try {
                 camera=library.camera();
@@ -1743,13 +1816,15 @@ struct EditingService::Worker {
                 s.unsavedEdits=library.unsaved();
                 s.playedFrom=s.playheadSeconds;
                 s.playedAt=last;
+                for (const auto& track : {library.active_scene_track(),s.nextSceneTrack})
+                    if (track && std::find(given.begin(),given.end(),track)==given.end()) given.push_back(track);
                 copy.emplace(s);
             } catch(const std::exception& e) {
                 s.playing=false;
                 s.status=e.what();
             }
             });
-            if (!sound) safety::disable();
+            if (!sound) safety::disable("the thread that opens and plays clips");
             {
                 std::lock_guard lock(mutex);
                 if (copy && copy->status.empty() && published) copy->status=std::move(published->status);
@@ -1765,6 +1840,7 @@ struct EditingService::Worker {
             }
             done.notify_all();
             if (!sound) return;
+            given.erase(std::remove_if(given.begin(),given.end(),[](const auto& track){return track.use_count()==1;}),given.end());
         }
     }
 };
@@ -1902,6 +1978,17 @@ bool EditingService::save_still_sync(ui::Snapshot& s, fx::Grade grade, stills::R
 std::optional<freecam::camera::Pose> EditingService::view_pose() {
     std::unique_lock lock(worker_->mutex,std::try_to_lock);
     return lock ? worker_->pose : std::nullopt;
+}
+void EditingService::forget_scene() {
+    std::lock_guard lock(worker_->mutex);
+    worker_->sceneUnused=true;
+    worker_->signal.notify_one();
+}
+void EditingService::read_scene(double seconds, double reach) {
+    std::unique_lock lock(worker_->mutex,std::try_to_lock);
+    if (!lock || worker_->sceneWanted) return; // asked again with the next picture
+    worker_->sceneWanted.emplace(seconds,reach);
+    worker_->signal.notify_one();
 }
 std::shared_ptr<const tracks::SceneTrack> EditingService::active_scene_track() {
     std::lock_guard lock(worker_->mutex);

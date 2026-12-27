@@ -8,6 +8,7 @@
 #include <bitset>
 #include <cstdio>
 #include <string_view>
+#include <utility>
 
 namespace replay_editor::ui {
 namespace {
@@ -106,21 +107,58 @@ std::string filled(const Snapshot& s, Services& api, const char* key, const char
 }
 // The log's wording is not the player's.
 std::string sayStatus(Services& api, const std::string& status) {
-    const auto text = first_run::plain_status(status);
-    return text.key ? api.label(text.key, text.english) : status;
+    return first_run::spoken(status, [&](const char* key, const char* english) { return api.label(key, english); });
 }
 
-// Plain names. The order is that of replay::settings::codecs.
-constexpr const char* codecNames[] = {
-    "H.264 (NVIDIA)", "HEVC (NVIDIA)", "AV1 (NVIDIA)", "H.264 (AMD)", "HEVC (AMD)", "AV1 (AMD)",
-    "H.264 (Intel)", "HEVC (Intel)", "AV1 (Intel)", "H.264 (processor)", "HEVC (processor, slow)",
-    "AV1 (processor, very slow)", "ProRes (for video editing)", "DNxHR (for video editing)",
-    "FFV1 (lossless, very large)", "PNG pictures"};
-static_assert(std::size(codecNames) == std::size(replay::settings::codecs));
+void statusLine(const Snapshot& s, Services& api) {
+    const auto words = sayStatus(api, s.status);
+    if (!words.empty()) ImGui::TextWrapped("%s", words.c_str());
+}
+
+// The choices of the film's settings, in the player's language.
+struct Choices {
+    std::vector<std::string> words;
+    std::vector<const char*> list;
+    Choices(std::initializer_list<std::string> all) : words(all) { for (const auto& one : words) list.push_back(one.c_str()); }
+    Choices(const Choices&) = delete;
+    int count() const { return static_cast<int>(list.size()); }
+};
+// The order is that of replay::settings::codecs.
+Choices codecChoices(Services& api) {
+    const std::string cpu = std::string(" - ") + api.label("export.encoder.cpu", "CPU (slower)");
+    return {"H.264 (NVIDIA)", "HEVC (NVIDIA)", "AV1 (NVIDIA)", "H.264 (AMD)", "HEVC (AMD)", "AV1 (AMD)",
+            "H.264 (Intel)", "HEVC (Intel)", "AV1 (Intel)", "H.264" + cpu, "HEVC" + cpu, "AV1" + cpu, "ProRes (.mov)", "DNxHR (.mov)",
+            api.label("export.preset.ffv1", "FFV1 lossless (master)"), api.label("export.preset.png", "PNG sequence")};
+}
+Choices qualityChoices(Services& api) {
+    return {api.label("quality.low", "Low"), api.label("export.grain.medium", "Medium"), api.label("quality.high", "High"), "Ultra"};
+}
+Choices blurChoices(Services& api) {
+    const std::string light = api.label("export.grain.light", "Light"), medium = api.label("export.grain.medium", "Medium"),
+        heavy = api.label("export.grain.heavy", "Heavy");
+    return {api.label("common.off_cap", "Off"), light + " (90°)", medium + " (180°)", heavy + " (270°)", heavy + " (360°)"};
+}
+Choices barChoices(Services& api) { return {api.label("common.off_cap", "Off"), "2.39:1", "2.00:1", "1.85:1"}; }
+Choices grainChoices(Services& api) {
+    return {api.label("common.off_cap", "Off"), api.label("export.grain.light", "Light"), api.label("export.grain.medium", "Medium"),
+            api.label("export.grain.heavy", "Heavy")};
+}
+std::string presetName(Services& api, std::size_t which) {
+    using replay::exporting::Preset;
+    switch (static_cast<Preset>(which)) {
+    case Preset::original: return api.label("export.size.recorded", "Size of the recording");
+    case Preset::vertical: return api.label("export.size.upright", "Upright, for phones: 1080 x 1920, 60 fps");
+    case Preset::archive: return api.label("export.size.lossless", "Lossless, size of the recording (very large)");
+    case Preset::hevcHdr10: return std::string("HDR10 HEVC - ") + api.label("export.size.recorded", "Size of the recording");
+    case Preset::av1Hdr10: return std::string("HDR10 AV1 - ") + api.label("export.size.recorded", "Size of the recording");
+    default: return replay::exporting::presets[which].label;
+    }
+}
+// Every language by its own name, so that it is found from any other.
 constexpr const char* languageNames[] = {
-    "English", "Deutsch", "Espa\u00f1ol (Espa\u00f1a)", "Espa\u00f1ol (M\u00e9xico)", "Fran\u00e7ais", "Italiano",
-    "Japanese", "Korean", "Polski", "Portugu\u00eas (Brasil)", "\u0420\u0443\u0441\u0441\u043a\u0438\u0439",
-    "T\u00fcrk\u00e7e", "Chinese (Simplified)", "Chinese (Traditional)"};
+    "English", "Deutsch", "Español (España)", "Español (México)", "Français", "Italiano",
+    "日本語 (Japanese)", "한국어 (Korean)", "Polski", "Português (Brasil)", "Русский",
+    "Türkçe", "简体中文 (Chinese, Simplified)", "繁體中文 (Chinese, Traditional)"};
 static_assert(std::size(languageNames) == std::size(replay::settings::languages));
 
 // White, with a grip at its top.
@@ -198,10 +236,10 @@ bool row(const char* label) {
     return xh::row(label, false, label, nullptr, nullptr, 0, xh::text, true);
 }
 
-bool confirmRemoval(Id owner, Id item, const char* action, const char* question, Services& api) {
+bool confirmRemoval(Id owner, Id item, const char* action, const char* question, Services& api, ImVec2 size = {0, 0}) {
     ImGui::PushID(std::to_string(owner).c_str());
     ImGui::PushID(std::to_string(item).c_str());
-    if (xh::button(action)) ImGui::OpenPopup("##confirm");
+    if (xh::button(action, size)) ImGui::OpenPopup("##confirm");
     bool confirmed = false;
     if (ImGui::BeginPopupModal("##confirm", nullptr, ImGuiWindowFlags_AlwaysAutoResize | xh::bare)) {
         ImGui::TextUnformatted(question);
@@ -388,6 +426,17 @@ void EditorUi::drawToast(const std::string& text) {
 }
 
 void EditorUi::drawNowLine(const Snapshot& s, Services& api, bool editorOpen) {
+    // The steps from the first recording to the first film say nothing on the other pages.
+    const char* own = nullptr;
+    if (editorOpen && !s.exporting && !s.recording && !s.saving) {
+        if (page_ == Page::projects && s.activeProject)
+            own = s.segments.empty() ? api.label("film.empty", "Add your first clip. Clips are laid one behind the other.")
+                : s.padInUse ? api.label("film.what", "A project puts several clips into one film: in the order you like, cut to the beat of a song.")
+                : api.label("film.hint", "Pull the ends of a clip to trim it, its middle to move it. Ctrl + wheel zooms.");
+        else if (page_ == Page::director || page_ == Page::settings || page_ == Page::movies) own = "";
+    }
+    const bool pages = editorOpen && s.padInUse && barFrame_ && barFrame_ + 1 >= ImGui::GetFrameCount();
+    if (own && !*own && !pages) return;
     const auto* view = ImGui::GetMainViewport();
     const float em = ImGui::GetFontSize();
     // Over the time line, at its left end, while that takes the lower edge.
@@ -404,13 +453,29 @@ void EditorUi::drawNowLine(const Snapshot& s, Services& api, bool editorOpen) {
         ImGui::PushTextWrapPos(most);
         const auto step = guideStep(s);
         ImGui::PushStyleColor(ImGuiCol_Text, gold);
-        if (s.shotPreview && !editorOpen)
+        if (own) { if (*own) ImGui::TextUnformatted(own); }
+        else if (s.shotPreview && !editorOpen)
             ImGui::TextUnformatted(filled(s, api, "now.playing", "Playing your shot. {play} goes back to flying.").c_str());
+        else if (!editorOpen && s.director.rehearsing && s.recording)
+            ImGui::TextUnformatted(filled(s, api, "now.stop", "Recording. {record} stops and saves the clip.").c_str());
         else if (!editorOpen && !s.sceneFreecamActive && !s.exporting)
             ImGui::TextUnformatted((filled(s, api, "", "{open}: ") + api.label("help.fly.editor", "Back to the editor")).c_str());
         else
             ImGui::TextUnformatted(filled(s, api, first_run::line(step, editorOpen)).c_str());
         ImGui::PopStyleColor();
+        if (pages) // nothing else on the picture names these buttons
+            xh::key_line((std::string("A: ") + api.label("help.pad.select", "Choose") + "    B: " + api.label("help.pad.back", "Back") +
+                          "    LB / RB: " + api.label("help.pad.pages", "The page before / after")).c_str(), most);
+        if (!editorOpen && s.director.freecamActive && !s.exporting) {
+            std::string keys = s.padInUse ? "A: " : "M: ";
+            if (s.director.actors.empty()) keys.clear();
+            else keys += api.label("director.place_at_camera", "Place at Free Camera");
+            keys += "    " + filled(s, api, "", "{still}: ") + api.label("help.cmd.save_still", "Save a photo");
+            xh::key_line(keys.c_str(), most);
+            xh::key_line(s.padInUse
+                ? api.label("fly.move_pad", "Sticks move and look    LT / RT down / up    LB / RB slower / faster    D-pad up / down zoom")
+                : api.label("fly.move_keys", "WASD move    Mouse look    Q / E down / up    Shift / Ctrl faster / slower    Wheel speed    Alt + wheel zoom"), most);
+        }
         if (!editorOpen && s.sceneFreecamActive && !s.exporting) {
             char now[48], end[48];
             timeText(s.playheadSeconds, now);
@@ -489,18 +554,36 @@ void EditorUi::guide(const Snapshot& s, Services& api) {
 #include "clip_world_panel.hpp"
 namespace replay_editor::ui {
 
-void EditorUi::drawFrozenShotHud(const Snapshot& s, Services& api) {
+bool EditorUi::stopExport(Services& api, bool exporting, bool pressed) {
+    if (pressed) ImGui::OpenPopup("##stop_export");
+    if (!ImGui::BeginPopupModal("##stop_export", nullptr, ImGuiWindowFlags_AlwaysAutoResize | xh::bare)) return false;
+    ImGui::PushTextWrapPos(std::min(ImGui::GetFontSize() * 26.f, ImGui::GetMainViewport()->WorkSize.x * .8f));
+    ImGui::TextUnformatted(api.label("export.stop_ask", "Stop writing the film? What is written so far is thrown away."));
+    ImGui::PopTextWrapPos();
+    const bool on = xh::button(api.label("export.go_on", "Go on writing"));
+    ImGui::SetItemDefaultFocus();
+    ImGui::SameLine();
+    const bool stop = xh::danger(api.label("export.cancel", "Cancel export"));
+    if (on || stop || !exporting || ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))
+        ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+    return stop && exporting;
+}
+
+void EditorUi::drawFrozenShotHud(const Snapshot& s, Services& api, bool open) {
     const auto& f = s.frozen;
+    const bool opens = open && !frozenOpen_;
+    frozenOpen_ = open;
     if (!f.active || f.exporting) return;
     const auto t = [&](const char* key, const char* fallback) { return api.label(key, fallback); };
     const auto* view = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos({view->WorkPos.x + 12, view->WorkPos.y + 12}, ImGuiCond_Always, {0, 0});
-    if (!f.bannerVisible) {
+    if (!f.bannerVisible && !open) {
         constexpr auto pillFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                                    ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing;
         if (ImGui::Begin("##frozen_shot_pill", nullptr, pillFlags)) {
             xh::shell();
-            ImGui::TextUnformatted(filled(s, api, "frozen.pill_keys", "FROZEN SHOT  |  H: Show controls  |  {fly}: Back to the game").c_str());
+            ImGui::TextUnformatted(filled(s, api, "frozen.pill_keys", "FROZEN SHOT  |  {hide}: Show the controls  |  {open}: Use the buttons").c_str());
             if (!f.hasTitlePublisher) {
                 ImGui::PushStyleColor(ImGuiCol_Text, xh::warn);
                 ImGui::TextUnformatted(t("frozen.no_title_publisher_short",
@@ -515,15 +598,13 @@ void EditorUi::drawFrozenShotHud(const Snapshot& s, Services& api) {
     const float em = ImGui::GetFontSize();
     ImGui::SetNextWindowSizeConstraints({std::min(em * 28.f, view->WorkSize.x - 24.f), 0.f}, {std::min(em * 37.f, view->WorkSize.x - 24.f),
                                                        std::max(120.f, view->WorkSize.y - 24.f)});
-    constexpr auto flags = xh::bare | ImGuiWindowFlags_AlwaysAutoResize |
-                           ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing;
+    const auto flags = xh::bare | ImGuiWindowFlags_AlwaysAutoResize |
+                       ImGuiWindowFlags_NoSavedSettings | (open ? 0 : ImGuiWindowFlags_NoFocusOnAppearing);
+    if (opens) ImGui::SetNextWindowFocus();
     if (ImGui::Begin("Frozen Shot###victory_frozen_shot", nullptr, flags)) {
         xh::shell();
-        xh::title_band("Replay", false);
+        bool shut = xh::title_band("Replay", open);
         heading(t("frozen.title", "FROZEN SHOT"));
-        ImGui::Text("%s%s",
-            f.hudHidden ? t("frozen.hud_hidden", "Game HUD hidden") : t("frozen.hud_visible", "The game's own display stays visible"),
-            f.previewing ? t("frozen.playing", "  |  PLAYING THE CAMERA PATH") : "");
         if (!f.hasTitlePublisher) {
             ImGui::PushStyleColor(ImGuiCol_Text, xh::warn);
             ImGui::TextWrapped("%s", t("frozen.no_title_publisher",
@@ -532,7 +613,9 @@ void EditorUi::drawFrozenShotHud(const Snapshot& s, Services& api) {
         }
         ImGui::Separator();
         const float line = std::max(em * 24.f, ImGui::GetContentRegionAvail().x);
-        if (s.padInUse) {
+        // The keys fly the camera while this window is only looked at.
+        if (open) {}
+        else if (s.padInUse) {
             xh::key_line(t("frozen.controls_pad",
                 "Left stick: Move  |  Right stick: Look  |  LT / RT: Down / Up  |  LB / RB: Slower / Faster  |  D-pad: Speed and zoom"), line);
             xh::key_line(t("frozen.actions_pad",
@@ -543,7 +626,10 @@ void EditorUi::drawFrozenShotHud(const Snapshot& s, Services& api) {
             xh::key_line(filled(s, api, "frozen.actions_keys",
                 "M: Set a camera point  |  V: Play  |  {still}: Photo  |  {export}: Export  |  H: Hide this  |  {fly}: Back to the game").c_str(), line);
         }
-        ImGui::Separator();
+        if (!open) {
+            xh::key_line(filled(s, api, "frozen.use_buttons", "{open}: Use the buttons in this window").c_str(), line);
+            ImGui::Separator();
+        }
 
         ImGui::Text("%s %.0f deg  |  %s %.1f m/s", t("marker.fov", "Field of View"), f.fov,
             t("marker.speed", "Speed"), f.baseSpeed * f.speedScale);
@@ -596,6 +682,26 @@ void EditorUi::drawFrozenShotHud(const Snapshot& s, Services& api) {
             cmd.value = duration;
             api.submit(cmd);
         }
+        if (f.canSlow) {
+            std::array<std::string, std::size(worldSpeeds)> speedNames;
+            std::array<const char*, std::size(worldSpeeds)> speeds;
+            int speed = 0;
+            for (int i = 0; i < int(speeds.size()); ++i) {
+                speedNames[i] = i ? std::to_string(std::lround(worldSpeeds[i] * 100)) + " %"
+                                  : t("frozen.world_stands", "0 % (stands still)");
+                speeds[i] = speedNames[i].c_str();
+                if (worldSpeeds[i] <= f.worldSpeed + 1e-4f) speed = i;
+            }
+            if (xh::Combo(t("frozen.world_speed", "World speed"), &speed, speeds.data(), int(speeds.size()))) {
+                Command cmd{Action::frozenSetWorldSpeed};
+                cmd.value = worldSpeeds[speed];
+                api.submit(cmd);
+            }
+            if (f.worldSpeed > 0)
+                xh::note(t("frozen.world_note",
+                    "Only while the video is made: what has begun goes on this slowly, and nobody steers you. "
+                    "Play shows the camera path alone. The next video begins where this one ended."));
+        }
         if (xh::button(t("frozen.add_marker", "Set a camera point")))
             api.submit({Action::frozenAddMarker});
         beside(t("frozen.remove_marker", "Remove Last"));
@@ -641,12 +747,21 @@ void EditorUi::drawFrozenShotHud(const Snapshot& s, Services& api) {
         }
 
         ImGui::Separator();
-        if (xh::button(t("frozen.hide_banner", "Hide Controls (H)")))
-            api.submit({Action::frozenToggleBanner});
+        if (open) {
+            exportOptionsPanel(s, api);
+            exportLook(s, api);
+            if (xh::button(t("frozen.fly_on", "Go on flying"))) shut = true;
+        } else if (xh::button(t("frozen.hide_banner", "Hide Controls (H)"))) api.submit({Action::frozenToggleBanner});
         beside(t("frozen.exit", "Back to the game"));
         if (xh::button(t("frozen.exit", "Back to the game")))
             api.submit({Action::toggleFreecam});
-        if (!s.status.empty()) ImGui::TextWrapped("%s", sayStatus(api, s.status).c_str());
+        statusLine(s, api);
+        if (open) {
+            const bool back = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows | ImGuiFocusedFlags_NoPopupHierarchy) && !widgetOwnedCancel_ &&
+                (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false));
+            if (shut || back) api.submit({Action::closeEditor});
+            widgetOwnedCancel_ = ImGui::IsAnyItemActive() || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
+        }
     }
     ImGui::End();
 }
@@ -656,10 +771,14 @@ void EditorUi::drawHelpOverlay(const Snapshot& s, Services& api, bool& open) {
     const auto t = [&](const char* key, const char* fallback) { return api.label(key, fallback); };
     const auto* view = ImGui::GetMainViewport();
     const float em = ImGui::GetFontSize();
+    // Placed again when the picture changes its size, so that it is never out of reach.
+    const bool resized = std::exchange(helpWidth_, view->WorkSize.x) != view->WorkSize.x;
+    const auto placed = resized || std::exchange(helpHeight_, view->WorkSize.y) != view->WorkSize.y ? ImGuiCond_Always : ImGuiCond_FirstUseEver;
+    helpHeight_ = view->WorkSize.y;
     ImGui::SetNextWindowSize({std::min(em * 44.f, view->WorkSize.x - 32.f),
-                              std::min(em * 40.f, view->WorkSize.y - 32.f)}, ImGuiCond_FirstUseEver);
+                              std::min(em * 40.f, view->WorkSize.y - 32.f)}, placed);
     ImGui::SetNextWindowPos({view->WorkPos.x + view->WorkSize.x * .5f, view->WorkPos.y + view->WorkSize.y * .5f},
-                            ImGuiCond_FirstUseEver, {.5f, .5f});
+                            placed, {.5f, .5f});
     const std::string helpWinTitle = std::string(t("help.window_title", "Replay Editor Controls & Help")) + "###victory_replay_help";
     if (ImGui::Begin(helpWinTitle.c_str(), &open, xh::bare)) {
         xh::shell();
@@ -676,7 +795,9 @@ void EditorUi::drawHelpOverlay(const Snapshot& s, Services& api, bool& open) {
             ImGui::PopStyleColor();
             ImGui::SameLine(column + em * .6f);
             ImGui::PushStyleColor(ImGuiCol_Text, gold);
+            ImGui::PushTextWrapPos(0);
             ImGui::TextUnformatted(keysText.c_str());
+            ImGui::PopTextWrapPos();
             ImGui::PopStyleColor();
             ImGui::Unindent(em * .6f);
         };
@@ -703,6 +824,7 @@ void EditorUi::drawHelpOverlay(const Snapshot& s, Services& api, bool& open) {
                 keyRow(t("help.pad.nav", "Move in the menus"), "D-pad / left stick");
                 keyRow(t("help.pad.select", "Choose"), "A");
                 keyRow(t("help.pad.back", "Back"), "B");
+                keyRow(t("help.pad.pages", "The page before / after"), "LB / RB");
                 keyRow(t("help.pad.flight", "Fly: move / look / down, up"), "Sticks / LT, RT");
                 keyRow(t("help.pad.flight_tune", "Fly: slower, faster / zoom"), "LB, RB / D-pad up, down");
                 keyRow(t("help.fly.key", "Set a camera key"), "A");
@@ -731,6 +853,9 @@ void EditorUi::drawHelpOverlay(const Snapshot& s, Services& api, bool& open) {
                 keyRow(t("help.cmd.stop", "Stop playback / cancel export"), formatChord(bindings[12]));
                 keyRow(t("help.cmd.copy_paste", "Copy / paste marker"), "Ctrl+C / Ctrl+V");
                 keyRow(t("help.cmd.undo_redo", "Undo / redo"), "Ctrl+Z / Ctrl+Y");
+                keyRow(std::string(std::string(t("tab.film", "Film")) + ": " + t("film.cut_here", "Cut here")).c_str(), "S");
+                keyRow(std::string(std::string(t("tab.film", "Film")) + ": " + t("film.mark", "Set a mark")).c_str(), "M");
+                keyRow(std::string(std::string(t("tab.film", "Film")) + ": " + t("keys.remove", "Remove")).c_str(), "Delete");
             }
             if (xh::CollapsingHeader(t("help.section.scene3d", "Flying in a clip"), keyboardFirst)) {
                 keyRow(t("help.fly.key", "Set a camera key"), "M");
@@ -749,6 +874,8 @@ void EditorUi::drawHelpOverlay(const Snapshot& s, Services& api, bool& open) {
                 keyRow(t("help.cmd.dolly_remove", "Remove the last point"), "B (controller)");
                 keyRow(t("help.cmd.dolly_preview", "Play the camera path"), "V / X");
                 keyRow(t("help.cmd.dolly_still", "Save a photo"), "P / Y");
+                if (s.frozen.canSlow)
+                    keyRow(t("help.cmd.dolly_slow", "Let the world go on slowly in the video"), t("frozen.world_speed", "World speed"));
                 keyRow(t("help.cmd.dolly_banner", "Show / hide the controls"), "H / View");
             }
             if (xh::CollapsingHeader(t("help.section.director", "Director Mode"),
@@ -787,10 +914,10 @@ void EditorUi::exportOptionsPanel(const Snapshot& s, Services& api) {
 
     const auto& presets = replay::exporting::presets;
     const size_t presetIdx = std::min(static_cast<size_t>(s.exportPreset), presets.size() - 1);
-    if (xh::BeginCombo(t("export.preset", "Size and speed"), presets[presetIdx].label)) {
+    if (xh::BeginCombo(t("export.preset", "Size and speed"), presetName(api, presetIdx).c_str())) {
         for (size_t i = 0; i < presets.size(); ++i) {
             const auto preset = static_cast<replay::exporting::Preset>(i);
-            if (ImGui::Selectable(presets[i].label, preset == s.exportPreset)) {
+            if (ImGui::Selectable(presetName(api, i).c_str(), preset == s.exportPreset)) {
                 Command command{Action::selectExportPreset};
                 command.preset = preset;
                 api.submit(command);
@@ -808,16 +935,12 @@ void EditorUi::exportOptionsPanel(const Snapshot& s, Services& api) {
     bool chapters = s.exportChapters;
     bool changed = false;
 
-    changed |= xh::Combo(t("settings.codec", "Video format"), &codec,
-                            codecNames, static_cast<int>(std::size(codecNames)));
-    changed |= xh::Combo(t("export.quality", "Quality"), &quality,
-                            replay::settings::qualities, static_cast<int>(std::size(replay::settings::qualities)));
-    changed |= xh::Combo(t("export.motion_blur", "Motion blur"), &blur,
-                            replay::settings::motionBlurs, static_cast<int>(std::size(replay::settings::motionBlurs)));
-    changed |= xh::Combo(t("export.letterbox_label", "Letterbox"), &lb,
-                            replay::settings::letterboxes, static_cast<int>(std::size(replay::settings::letterboxes)));
-    changed |= xh::Combo(t("export.grain_label", "Film grain"), &grain,
-                            replay::settings::filmGrains, static_cast<int>(std::size(replay::settings::filmGrains)));
+    const auto codecs = codecChoices(api), qualities = qualityChoices(api), blurs = blurChoices(api), bars = barChoices(api), grains = grainChoices(api);
+    changed |= xh::Combo(t("settings.codec", "Video format"), &codec, codecs.list.data(), codecs.count());
+    changed |= xh::Combo(t("export.quality", "Quality"), &quality, qualities.list.data(), qualities.count());
+    changed |= xh::Combo(t("export.motion_blur", "Motion blur"), &blur, blurs.list.data(), blurs.count());
+    changed |= xh::Combo(t("export.letterbox_label", "Letterbox"), &lb, bars.list.data(), bars.count());
+    changed |= xh::Combo(t("export.grain_label", "Film grain"), &grain, grains.list.data(), grains.count());
     changed |= xh::Checkbox(t("export.chapters_label", "Write markers as chapters"), &chapters);
 
     // Time-lapse. Slow motion belongs to the camera markers, which can change it on the way.
@@ -846,13 +969,12 @@ void EditorUi::exportOptionsPanel(const Snapshot& s, Services& api) {
 
     const char* container = (codec == 12 || codec == 13) ? ".mov"
         : codec == 14 ? ".mkv"
-        : codec == 15 ? "PNG folder"
+        : codec == 15 ? ".png"
         : ".mp4";
     const int effectiveFps = presets[presetIdx].fps ? int(presets[presetIdx].fps) : std::max(1, s.exportFps);
     xh::say(xh::quiet, "%s: %s (%s)  |  %s  |  %d fps",
         t("export.output_summary", "Output"),
-        container, codecNames[codec],
-        replay::settings::qualities[quality], effectiveFps);
+        container, codecs.list[codec], qualities.list[quality], effectiveFps);
     if (codec < 9)
         xh::note(t("export.any_card", "A card without this encoder takes its own, or the processor."));
 }
@@ -922,9 +1044,11 @@ void EditorUi::draw(const Snapshot& s, Services& api) {
                                              : t("help.show_button", "Help / Controls (F1)"))) {
             api.submit({Action::toggleHelp});
         }
+        if (s.exporting) beside(t("export.cancel", "Cancel export"));
+        if (stopExport(api, s.exporting, s.exporting && xh::danger(t("export.cancel", "Cancel export")))) api.submit({Action::stop});
         widgetOwnedCancel_ = ImGui::IsAnyItemActive() ||
             ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
-        if (!s.status.empty()) ImGui::TextWrapped("%s", sayStatus(api, s.status).c_str());
+        statusLine(s, api);
         const auto& laid = ImGui::GetCurrentWindow()->DC;
         wantedHeight_ = laid.CursorMaxPos.y - laid.CursorStartPos.y + ImGui::GetStyle().WindowPadding.y * 2 + 2;
     }
@@ -1035,6 +1159,10 @@ void EditorUi::pageBody(const Snapshot& s, Services& api, const Clip* clip, bool
                 page_ = Page::director;
                 api.submit({Action::directorRefreshScenes});
             }
+            ImGui::BeginDisabled(!s.canRecord || s.exporting);
+            if (xh::page_row(t("help.cmd.freecam", "Stop time and fly (Frozen Shot)"), xh::Sign::pause, t("home.frozen.line", "Fly round a moment that stands still, and film it")))
+                api.submit({Action::toggleFreecam});
+            ImGui::EndDisabled();
             if (!s.finishedExport.empty() && row(t("export.show_last","Show the last film in its folder"))) {
                 Command command{Action::showMovieInFolder};
                 command.text = s.finishedExport;
@@ -1112,31 +1240,35 @@ void EditorUi::settingsPage(const Snapshot& s, Services& api) {
     }
     const auto& presets = replay::exporting::presets;
     const auto chosen = std::min(static_cast<std::size_t>(std::max(0, draft->exportPreset)), presets.size() - 1);
-    if (xh::BeginCombo(t("export.preset","Size and speed"), presets[chosen].label)) {
+    if (xh::BeginCombo(t("export.preset","Size and speed"), presetName(api, chosen).c_str())) {
         for (std::size_t i = 0; i < presets.size(); ++i)
-            if (ImGui::Selectable(presets[i].label, i == chosen)) draft->exportPreset = static_cast<int>(i);
+            if (ImGui::Selectable(presetName(api, i).c_str(), i == chosen)) draft->exportPreset = static_cast<int>(i);
         ImGui::EndCombo();
     }
-    xh::Combo(t("settings.codec","Video format"),&draft->codec,codecNames,static_cast<int>(std::size(codecNames)));
-    xh::Combo(t("export.quality","Quality"),&draft->quality,qualities,static_cast<int>(std::size(qualities)));
+    const auto codecs = codecChoices(api), levels = qualityChoices(api), blurs = blurChoices(api), bars = barChoices(api), grains = grainChoices(api);
+    xh::Combo(t("settings.codec","Video format"),&draft->codec,codecs.list.data(),codecs.count());
+    if (draft->codec < 9) xh::note(t("export.any_card", "A card without this encoder takes its own, or the processor."));
+    xh::Combo(t("export.quality","Quality"),&draft->quality,levels.list.data(),levels.count());
     // A preset brings its own frame rate.
     ImGui::BeginDisabled(presets[chosen].fps != 0);
     xh::SliderInt(t("settings.fps","Frames per second"),&draft->fps,1,240);
     ImGui::EndDisabled();
-    xh::Combo(t("export.motion_blur","Motion blur"),&draft->motionBlur,motionBlurs,static_cast<int>(std::size(motionBlurs)));
-    xh::Combo(t("export.letterbox_label","Letterbox"),&draft->letterbox,letterboxes,static_cast<int>(std::size(letterboxes)));
-    xh::Combo(t("export.grain_label","Film grain"),&draft->filmGrain,filmGrains,static_cast<int>(std::size(filmGrains)));
+    xh::Combo(t("export.motion_blur","Motion blur"),&draft->motionBlur,blurs.list.data(),blurs.count());
+    xh::Combo(t("export.letterbox_label","Letterbox"),&draft->letterbox,bars.list.data(),bars.count());
+    xh::Combo(t("export.grain_label","Film grain"),&draft->filmGrain,grains.list.data(),grains.count());
     xh::Checkbox(t("export.chapters_label","Write markers as chapters"),&draft->exportChapters);
-    xh::SliderInt(t("settings.buffer_seconds","Always keep the last (seconds)"),&draft->bufferSeconds,0,600);
+    xh::SliderInt(t("settings.buffer_seconds","Always keep the last (seconds)"),&draft->bufferSeconds,0,600,draft->bufferSeconds ? "%d" : t("common.off_cap", "Off"));
     // Nothing is possible between 0 (by the PC's memory) and 64. With pad and keys
     // the slider goes in small steps, so the way it moves decides, not the half.
     const int memoryBefore = draft->bufferMegabytes;
-    if (xh::SliderInt(t("settings.memory.label","Memory"),&draft->bufferMegabytes,0,440,draft->bufferMegabytes ? "%d MB" : "0") &&
+    if (xh::SliderInt(t("settings.memory.label","Memory"),&draft->bufferMegabytes,0,440,draft->bufferMegabytes ? "%d MB" : t("film.handles.auto", "Automatic")) &&
         draft->bufferMegabytes && draft->bufferMegabytes < 64) draft->bufferMegabytes = draft->bufferMegabytes > memoryBefore ? 64 : 0;
     xh::SliderInt(t("settings.capture","Recording volume"),&draft->capturePercent,0,100,"%d%%");
     xh::SliderInt(t("settings.preview","Preview volume"),&draft->previewPercent,0,100,"%d%%");
     xh::SliderInt(t("settings.interface_scale.label","Interface scale"),&draft->uiScalePercent,80,125,"%d%%");
-    xh::Segmented(t("settings.rec_indicator.label","Recording indicator"),&draft->recIndicator,recIndicators,static_cast<int>(std::size(recIndicators)));
+    const char* signs[] = {t("settings.rec_indicator.normal", "Normal"), t("settings.rec_indicator.brief", "Brief"), t("common.off_cap", "Off")};
+    static_assert(std::size(signs) == std::size(recIndicators));
+    xh::Segmented(t("settings.rec_indicator.label","Recording indicator"),&draft->recIndicator,signs,static_cast<int>(std::size(signs)));
     if (xh::TreeNode(t("settings.bindings","Key bindings"))) {
         const char* names[] = {
             t("help.cmd.editor", "Open / close the editor"), t("help.cmd.help", "Show / hide this help"),
@@ -1239,7 +1371,7 @@ void EditorUi::settingsPage(const Snapshot& s, Services& api) {
         ImGui::TreePop();
     }
     ImGui::Dummy({0, 2});
-    if (xh::button(t("settings.defaults","Restore defaults"), {-1, 0})) {
+    if (confirmRemoval(1, 1, t("settings.defaults","Restore defaults"), t("settings.defaults_ask", "Set everything back? Your own keys go, too."), api, {-1, 0})) {
         const bool guideDone = draft->guideDone;
         const int greetings = draft->greetings;
         const auto language = draft->language;
@@ -1346,6 +1478,7 @@ void EditorUi::gallery(const Snapshot& s, Services& api) {
         if (ImGui::BeginPopupModal("##archive",nullptr,ImGuiWindowFlags_AlwaysAutoResize | xh::bare)) {
             ImGui::TextUnformatted(t("ui.archive_confirm","Archive this clip? It leaves the list and is kept in the folder clips\\.trash."));
             ImGui::TextUnformatted(first_run::clip_title(candidate->name).c_str());
+            xh::note(t("ui.archive_projects", "Projects that use it can no longer show it."));
             const bool cancel = xh::button(t("help.cancel","Cancel"));
             ImGui::SetItemDefaultFocus();
             ImGui::SameLine();
@@ -1631,7 +1764,8 @@ void EditorUi::timeline(const Clip& clip, const Snapshot& s, Services& api, int 
             ImGui::Text("XYZ  %.2f  %.2f  %.2f",preview->eye[0],preview->eye[1],preview->eye[2]);
         } else xh::note(t("ui.dolly_hint","Choose Dolly on the starting marker and scrub to the shot."));
     }
-    const char* preview = t("common.none","None");
+    std::string count = std::to_string(s.markers.size()); // none is chosen: how many there are
+    const char* preview = s.markers.empty() ? t("common.none","None") : count.c_str();
     if (selected) {
         timeText(selected->seconds,current);
         preview = current;
@@ -2133,6 +2267,12 @@ void EditorUi::movies(const Snapshot& s, Services& api) {
     heading(t("movies.title", "FINISHED MOVIES"));
     if (xh::button(t("movies.open_folder", "Open export folder")))
         api.submit({Action::openExportsFolder});
+    beside(t("movies.open_photos", "Open photo folder"));
+    if (xh::button(t("movies.open_photos", "Open photo folder"))) {
+        Command photos{Action::openExportsFolder};
+        photos.choice = 1;
+        api.submit(photos);
+    }
     beside(t("movies.show_file", "Show film in its folder"));
     ImGui::BeginDisabled(!selectedMovie_);
     if (xh::button(t("movies.show_file", "Show film in its folder")))
@@ -2207,6 +2347,7 @@ void EditorUi::movies(const Snapshot& s, Services& api) {
             if (selectedMovie_ != entry.id && s.activeMovie) api.submit({Action::closeMovie});
             selectedMovie_ = entry.id;
             selected = &entry;
+            revealMovie_ = true;
             api.submit({Action::openMovie, entry.id});
         }
         const ImVec2 below = ImGui::GetCursorScreenPos();
@@ -2266,6 +2407,9 @@ void EditorUi::movies(const Snapshot& s, Services& api) {
         if (selected->isPngSequence)
             ImGui::Text("%s: %u", t("movies.frames", "Frames"), selected->frameCount);
 
+        // The list may be longer than the page. A film was chosen: its picture and Play come up.
+        const bool reveal = std::exchange(revealMovie_, false);
+        if (reveal && selected->playable && ImGui::GetIO().NavVisible) ImGui::SetKeyboardFocusHere();
         if (selected->playable) {
             if (!isActive) {
                 if (xh::primary(t("keys.play", "Play"))) {
@@ -2294,6 +2438,7 @@ void EditorUi::movies(const Snapshot& s, Services& api) {
         }
         if (selected->playable && !isActive) beside(t("keys.delete", "Delete"));
         if (xh::danger(t("keys.delete", "Delete"))) deleteMovieCandidate_ = selected->id;
+        if (reveal) ImGui::ScrollToItem(ImGuiScrollFlags_KeepVisibleEdgeY);
     }
 
     const auto candidate = std::find_if(s.movies.begin(), s.movies.end(),
@@ -2351,18 +2496,14 @@ void EditorUi::directorPanel(const Snapshot& s, Services& api) {
     if (d.actionRecording) {
         xh::say(xh::bad, "%s", t("director.mode_action", "ACTION - Recording Staged Scene"));
     } else if (d.rehearsing) {
-        xh::say(xh::good, "%s (lease #%llu — %u ready, %u pending, %u failed)",
-            t("director.mode_rehearsing", "Rehearsing"),
-            static_cast<unsigned long long>(d.leaseId),
-            d.puppetsReady, d.puppetsPending, d.puppetsFailed);
+        std::string count = std::to_string(d.puppetsReady) + " " + t("scene.ready", "ready");
+        if (d.puppetsPending) count += ", " + std::to_string(d.puppetsPending) + " " + t("scene.loading", "loading");
+        if (d.puppetsFailed) count += ", " + std::to_string(d.puppetsFailed) + " " + t("scene.failed", "failed");
+        xh::say(xh::good, "%s (%s)", t("director.mode_rehearsing", "Rehearsing"), count.c_str());
     } else {
         xh::note(t("director.mode_draft", "Draft (not staged in world)"));
     }
-    if (!d.notice.empty()) {
-        ImGui::PushStyleColor(ImGuiCol_Text, xh::warn);
-        ImGui::TextWrapped("%s", d.notice.c_str());
-        ImGui::PopStyleColor();
-    }
+    if (const auto notice = sayStatus(api, d.notice); !notice.empty()) xh::say(xh::warn, "%s", notice.c_str());
 
     ImGui::BeginDisabled(!d.hostSupportsStaging);
     if (!d.rehearsing) {
@@ -2533,13 +2674,12 @@ void EditorUi::directorPanel(const Snapshot& s, Services& api) {
                 pushStableId(a.id);
                 const bool selected = (a.id == d.selectedActor);
                 if (selected) selActor = &a;
-                const char* stBadge = !d.rehearsing ? "Draft"
-                    : (a.puppetStatus == 1 ? "Ready" : (a.puppetStatus < 0 ? "Failed" : "Loading"));
-                char labelBuf[200];
-                std::snprintf(labelBuf, sizeof(labelBuf), "#%llu %s [%s]%s",
-                    static_cast<unsigned long long>(a.id), a.name.c_str(), stBadge,
-                    a.hasAnim ? " [Anim]" : (a.hasPose ? " [Pose]" : ""));
-                if (xh::row("##dir_actor", selected, labelBuf)) {
+                std::string state = !d.rehearsing ? "" : a.puppetStatus == 1 ? t("scene.ready", "ready")
+                    : a.puppetStatus < 0 ? t("scene.failed", "failed") : t("scene.loading", "loading");
+                if (const char* does = a.hasAnim ? t("director.anim_title", "Animation") : a.hasPose ? t("director.current_pose", "Pose") : nullptr)
+                    state = state.empty() ? does : std::string(does) + ", " + state;
+                const auto labelBuf = std::to_string(&a - d.actors.data() + 1) + "   " + a.name;
+                if (xh::row("##dir_actor", selected, labelBuf.c_str(), state.c_str())) {
                     Command cmd{Action::directorSelectActor};
                     cmd.actor = a.id;
                     api.submit(cmd);

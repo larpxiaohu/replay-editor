@@ -5,8 +5,18 @@
 #include "xiaohu_mod_api_v4.h"
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <map>
 #include <vector>
+
+// The first place of a ready-made animation.
+inline replay::director::AnimCandidate ready_made(const char* id) {
+    std::size_t count = 0;
+    const auto* p = replay::director::anim_presets(count);
+    for (std::size_t i = 0; i < count; ++i)
+        if (!std::strcmp(p[i].id, id)) return p[i].candidates[0];
+    return {};
+}
 
 struct FakeAnims {
     std::map<uint32_t, std::vector<XiaohuAnimClipInfo>> groups;
@@ -25,8 +35,10 @@ struct FakeAnims {
             return c;
         };
         using replay::director::anim_hash;
-        groups[anim_hash("friends@frj@ig_1")] = {clip("wave_a", 2.5f), clip("wave_b", 3.0f)};
-        groups[anim_hash("random@mugging3")] = {clip("somebody_else", 1.0f)}; // the hands-up clip is not in it
+        auto wave = clip("wave_a", 2.5f);
+        wave.clip_hash = ready_made("wave").clip;
+        groups[ready_made("wave").dict] = {wave, clip("wave_b", 3.0f)};
+        groups[ready_made("handsup").dict] = {clip("somebody_else", 1.0f)}; // the hands-up clip is not in it
         groups[anim_hash("odd@group")] = {clip("odd_clip", 4.0f)};
     }
 };

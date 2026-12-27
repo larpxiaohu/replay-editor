@@ -667,7 +667,6 @@ DirectorRuntime::StepResult DirectorRuntime::step(const DirectorScene& scene,
         }
         if (canPose && a.kind == XIAOHU_ACTOR_PED && a.pose.active && !a.pose.bones.empty() && a.pose.bones.size() <= max_pose_bones) {
             std::vector<XiaohuBoneQts> buf(a.pose.bones.size());
-            bool okBones = true;
             for (std::size_t i = 0; i < a.pose.bones.size(); ++i) {
                 const auto& src = a.pose.bones[i];
                 for (unsigned k = 0; k < 4; ++k) buf[i].quat[k] = src.quat[k];
@@ -675,12 +674,8 @@ DirectorRuntime::StepResult DirectorRuntime::step(const DirectorScene& scene,
                 buf[i].pad0 = 0.0f;
                 for (unsigned k = 0; k < 3; ++k) buf[i].scale[k] = src.scale[k];
                 buf[i].pad1 = 0.0f;
-                for (float v : buf[i].quat) if (!std::isfinite(v)) okBones = false;
-                for (float v : buf[i].trans) if (!std::isfinite(v)) okBones = false;
-                for (float v : buf[i].scale) if (!std::isfinite(v)) okBones = false;
-                if (!okBones) break;
             }
-            if (okBones) {
+            if (scene::host_takes_bones(buf)) {
                 boneBuffers.push_back(std::move(buf));
                 p.bone_count = static_cast<std::uint32_t>(boneBuffers.back().size());
                 p.bones = boneBuffers.back().data();

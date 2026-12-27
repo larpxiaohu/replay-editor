@@ -88,7 +88,12 @@ struct Screen {
         device->CreateRenderTargetView(target.Get(),nullptr,rtv->GetCPUDescriptorHandleForHeapStart());
         assert(SUCCEEDED(device->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&fence))));
     }
+    std::chrono::steady_clock::time_point shownAt{};
+    XiaohuPad held{};
+    bool padSeen{};
     void frame(bool liveBlue=false) {
+        // As the game does: the pad is read for every picture. What was last read half a second ago counts as gone.
+        if (padSeen) { XiaohuInput e{2,0,0,0,0,&held}; input(&e); }
         D3D12_RESOURCE_BARRIER b{};
         b.Transition={target.Get(),0,D3D12_RESOURCE_STATE_PRESENT,D3D12_RESOURCE_STATE_RENDER_TARGET};
         list->ResourceBarrier(1,&b);
@@ -113,6 +118,7 @@ struct Screen {
             auto ahead=nativeView();
             camera(serial+1,&ahead);
         }
+        shownAt = std::chrono::steady_clock::now();
         present(&frame);
         assert(SUCCEEDED(list->Close()));
         ID3D12CommandList* lists[]{list.Get()};
@@ -125,10 +131,12 @@ struct Screen {
         Sleep(8);
     }
     void pad(unsigned buttons) {
-        XiaohuPad pad{}; pad.buttons=buttons;
-        XiaohuInput e{2,0,0,0,0,&pad};
+        held={}; held.buttons=buttons; padSeen=true;
+        XiaohuInput e{2,0,0,0,0,&held};
         assert(input(&e));
-        frame(true); frame(true);
+        frame(true);
+        // Down for one picture only: when each takes 0.2 s, two of them are long enough to walk twice.
+        if (!buttons) { frame(true); frame(true); }
     }
     void tap(unsigned buttons) { pad(buttons); pad(0); }
 };
@@ -671,7 +679,7 @@ int wmain(int argc,wchar_t** argv) {
         }
         const auto exportDir = root/L"ReplayEditor"/L"exports";
         const auto clipsDir = root/L"ReplayEditor"/L"clips";
-        const auto timeout = GetTickCount64() + 15000;
+        const auto timeout = GetTickCount64() + 60000;
         while ((!hasLog("Export complete. output=") || countLog("Clip saved. path=") < 2) &&
                GetTickCount64() < timeout) {
             screen.frame(true);
@@ -783,6 +791,10 @@ int wmain(int argc,wchar_t** argv) {
     Sleep(2200);
     key(VK_F2,true); key(VK_F2,false);
     screen.frame(true); screen.frame(true);
+    // The window comes when its drawing is ready, on a busy PC a second later. Until then it takes no keys.
+    const auto drawnBy=GetTickCount64()+15000;
+    while (!key('X',true)) { key('X',false); assert(GetTickCount64()<drawnBy); screen.frame(true); }
+    key('X',false);
     screen.pad(0);
     XiaohuPresentV2 unusable{};
     unusable.size=offsetof(XiaohuPresentV2,frame);
@@ -795,17 +807,20 @@ int wmain(int argc,wchar_t** argv) {
     screen.tap(0x80); screen.tap(0x80); screen.tap(4);
     // In the gallery, Favourite is the star at the right end of the clip's own row.
     screen.tap(0x80); screen.tap(0x80); screen.tap(0x80); screen.tap(0x200); screen.tap(4);
-    const auto editDeadline=GetTickCount64()+3000;
+    const auto editDeadline=GetTickCount64()+15000;
     while (find(file,L".favourite").empty() && GetTickCount64()<editDeadline) screen.frame(true);
     assert(!find(file,L".favourite").empty());
     screen.tap(0x100); screen.tap(4); // back to the row itself
-    // The clip is opened by a worker. Keys pressed before that find no clip.
-    const auto opened=GetTickCount64()+1000;
-    while (GetTickCount64()<opened) screen.frame(true);
+    // The clip is opened by a worker. Keys pressed before that find no clip. Its camera path tells.
+    const auto openBy=GetTickCount64()+10000;
+    for (auto shown=view; !renderPose(shown); shown=view) {
+        assert(GetTickCount64()<openBy);
+        screen.frame(true);
+    }
     auto tapKey = [&](unsigned vk) { key(vk,true); key(vk,false); screen.frame(true); };
     auto position = [&] {
         auto sample = view;
-        const auto deadline=GetTickCount64()+1000;
+        const auto deadline=GetTickCount64()+10000;
         while (!renderPose(sample)) {
             assert(GetTickCount64()<deadline);
             screen.frame(true);
@@ -814,25 +829,50 @@ int wmain(int argc,wchar_t** argv) {
         return sample.position[0];
     };
     using Clock = std::chrono::steady_clock;
-    auto rate = [&] {
-        screen.frame(true);
-        auto x = position();
-        auto begin = Clock::now();
-        do { screen.frame(true); } while (Clock::now()-begin < std::chrono::milliseconds(300));
-        auto elapsed = std::chrono::duration<double>(Clock::now()-begin).count();
-        return (position()-x)/elapsed;
+    // The editor's own thread takes the key and moves the playhead, on a busy PC some time later.
+    // So the clock runs from one step of the playhead to another, read when the picture is asked
+    // for: to draw it takes a tenth of a second and more when the processor is full.
+    // A clip that comes to its end while it is timed says nothing of its speed.
+    auto rate = [&](float from) {
+        const auto deadline = Clock::now() + std::chrono::seconds(10);
+        auto end = position();
+        while (end == from && Clock::now() < deadline) { screen.frame(true); end = position(); }
+        assert(end > from);
+        const auto step = [&] {
+            for (const auto before = end; end == before && Clock::now() < deadline; end = position()) screen.frame(true);
+            return screen.shownAt;
+        };
+        const auto begin = step();
+        const auto x = end;
+        auto last = begin;
+        while (last-begin < std::chrono::milliseconds(500) && Clock::now() < deadline) last = step();
+        std::fprintf(stderr, "timed %.3f to %.3f of %.3f in %.3f s\n", x, end, clip.duration_ms*.001,
+                     std::chrono::duration<double>(last-begin).count());
+        assert(end < clip.duration_ms*.001f);
+        return (end-x)/std::chrono::duration<double>(last-begin).count();
     };
     if (!frozenMovie) {
+        auto from = position();
         tapKey('K');
-        const auto normal = rate();
+        const auto normal = rate(from);
         std::fprintf(stderr, "K: %.3f clip seconds a second\n", normal);
         assert(normal > .75 && normal < 1.25);
         tapKey('K');
-        screen.frame(true);
-        assert(rate() == 0);
+        // It stands still soon, and then stays.
+        auto still = position();
+        const auto standsBy = Clock::now() + std::chrono::seconds(10);
+        for (auto since = Clock::now(); Clock::now()-since < std::chrono::milliseconds(300);) {
+            screen.frame(true);
+            if (position() != still) { still = position(); since = Clock::now(); }
+            assert(Clock::now() < standsBy);
+        }
+        assert(still < clip.duration_ms*.001f - .1f); // stopped by the key, not by the clip's end
         for (int i=0;i<20;++i) tapKey(VK_OEM_6);
+        from = position();
+        assert(from == still);
         tapKey('K');
-        const auto fast = rate();
+        const auto fast = rate(from);
+        std::fprintf(stderr, "K, 20 times faster: %.3f clip seconds a second\n", fast);
         assert(fast > 1.6 && fast < 2.4);
         tapKey('K');
     }
@@ -843,8 +883,9 @@ int wmain(int argc,wchar_t** argv) {
     }
     key(VK_CONTROL,true); key(VK_SHIFT,true); key('E',true); key('E',false); key(VK_SHIFT,false); key(VK_CONTROL,false);
     const auto exportDir=root/L"ReplayEditor"/L"exports";
-    const auto timeout=GetTickCount64()+15000;
+    const auto timeout=GetTickCount64()+60000; // two encoders are started, and beside other tests that takes its time
     while (find(exportDir,L".mp4").empty() && GetTickCount64()<timeout) screen.frame(true);
+    if (find(exportDir,L".mp4").empty()) for (const auto& line : logLines) std::cerr << line << std::endl;
     assert(!find(exportDir,L".mp4").empty());
     if (frozenMovie) {
         assert(paused);

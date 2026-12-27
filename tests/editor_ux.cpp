@@ -123,8 +123,18 @@ int main() {
     activate("Cancel"); activate("Remove"); activate("Remove");
     assert(sink.commands.size() == 2 && sink.commands.back().action == Action::removeSegment &&
            sink.commands.back().project == 42 && sink.commands.back().segment == 15);
-    snapshot.activeClip = 11;
+    // The film played or dragged into this part: its page stays. Edit clip leads to the clip's own.
     snapshot.markers = {{73, 1.0}};
+    snapshot.activeClip = 11;
+    snapshot.activeSegment = 15;
+    frame(); frame();
+    assert(widgets.count("Edit clip") && !sink.labels.count("edit.markers"));
+    snapshot.activeClip = snapshot.activeSegment = 0;
+    frame(); frame();
+    activate("Edit clip");
+    assert(sink.commands.back().action == Action::openSegment && sink.commands.back().segment == 15);
+    snapshot.activeClip = 11;
+    snapshot.activeSegment = 15;
     frame(); frame();
     ImGui::ActivateItemByID(win->GetID("Camera keys"));
     frame(); frame(); activate("00:01.000");
@@ -178,7 +188,7 @@ int main() {
     // Verify 3D Replay editing UI: actor list select/focus/pick target, puppet failure state, DoF auto-focus,
     // and mixed-project segment mode toggle.
     snapshot.activeProject = 77;
-    snapshot.activeClip = 0;
+    snapshot.activeClip = snapshot.activeSegment = 0;
     snapshot.hostHasSceneReplay = true;
     snapshot.clips = {{11, "SceneClip.vclip", 4.0, 0, false, {}, true, 100.f, true},
                       {22, "PicOnly.vclip", 2.0, 0, false, {}, true, 100.f, false}};
@@ -194,6 +204,8 @@ int main() {
            sink.commands.back().segment == 15 && sink.commands.back().value == 1.0);
 
     // Open 3D clip, enter active 3D Replay with actors + partial puppet failure notice + selected marker.
+    activate("Edit clip");
+    assert(sink.commands.back().action == Action::openSegment && sink.commands.back().segment == 15);
     snapshot.activeClip = 11;
     snapshot.activeSegment = 15;
     snapshot.clipHasSceneTrack = true;
@@ -465,6 +477,76 @@ int main() {
         for (auto i = before; i < sink.commands.size(); ++i) undone += sink.commands[i].action == Action::undoFilm;
         assert(undone == 1);
     }
+
+    // Ctrl+S saves the film: it used to cut the clip in two. Delete takes what was picked last,
+    // a song as well as a clip.
+    const auto key = [&](ImGuiKey k, bool ctrl) {
+        if (ctrl) io.AddKeyEvent(ImGuiMod_Ctrl, true);
+        io.AddKeyEvent(k, true);
+        page(); page();
+        io.AddKeyEvent(k, false);
+        if (ctrl) io.AddKeyEvent(ImGuiMod_Ctrl, false);
+        page(); page();
+    };
+    const auto find = [&](const char* panel) {
+        ImGuiWindow* found = nullptr;
+        for (auto* w : ImGui::GetCurrentContext()->Windows) if (w->Active && std::strstr(w->Name, panel)) found = w;
+        assert(found);
+        return found;
+    };
+    snapshot.film.music = {FilmMusic{}};
+    snapshot.film.music[0].file = "C:/song.mp3";
+    snapshot.film.music[0].length = 4;
+    page(); page(); page();
+    ImGui::FocusWindow(find("##line"));
+    page();
+    sink.commands.clear();
+    key(ImGuiKey_S, true);
+    assert(sink.commands.size() == 1 && sink.commands.back().action == Action::saveProject);
+    key(ImGuiKey_S, false);
+    assert(sink.commands.back().action == Action::splitFilm);
+    const auto click = [&](ImVec2 at) {
+        io.AddMousePosEvent(at.x, at.y); page(); page();
+        io.AddMouseButtonEvent(0, true); page(); page();
+        io.AddMouseButtonEvent(0, false); page(); page();
+    };
+    const auto* line = find("##film_line");
+    const float em = ImGui::GetFontSize();
+    click({line->Pos.x + 60, line->Pos.y + em * (2.25f + 4.4f + .45f + 1.2f)}); // on the song
+    sink.commands.clear();
+    key(ImGuiKey_Delete, false);
+    assert(sink.commands.size() == 1 && sink.commands.back().action == Action::removeMusic && sink.commands.back().choice == 0);
+    click({line->Pos.x + 60, line->Pos.y + em * (2.25f + 2.2f)}); // on the first clip
+    sink.commands.clear();
+    key(ImGuiKey_Delete, false);
+    assert(sink.commands.size() == 1 && sink.commands.back().action == Action::removeSegment);
+
+    // While a film is written the bar offers to stop it, and asks first.
+    snapshot.exporting = true;
+    page(); page();
+    widgets.clear(); page();
+    assert(widgets.count("Cancel export") && !widgets.count("Export film"));
+    sink.commands.clear();
+    ImGui::ActivateItemByID(widgets.at("Cancel export"));
+    page(); page();
+    assert(sink.commands.empty() && widgets.count("Go on writing"));
+    ImGui::ActivateItemByID(widgets.at("Go on writing"));
+    page(); page(); page();
+    assert(sink.commands.empty());
+    snapshot.exporting = false;
+
+    // The window of the Frozen Shot: Esc closes it and the flight goes on.
+    snapshot.frozen.active = snapshot.frozen.bannerVisible = true;
+    bool open = false;
+    const auto frozen = [&] { ImGui::NewFrame(); editor.drawFrozenShotHud(snapshot, sink, open); ImGui::Render(); };
+    frozen(); frozen();
+    open = true;
+    frozen(); frozen(); frozen();
+    assert(std::strstr(ImGui::GetCurrentContext()->NavWindow->Name, "frozen_shot"));
+    sink.commands.clear();
+    io.AddKeyEvent(ImGuiKey_Escape, true); frozen(); frozen();
+    io.AddKeyEvent(ImGuiKey_Escape, false); frozen();
+    assert(sink.commands.size() == 1 && sink.commands.back().action == Action::closeEditor);
 
     ImGui::DestroyContext();
 }

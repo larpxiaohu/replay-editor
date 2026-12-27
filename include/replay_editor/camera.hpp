@@ -21,6 +21,15 @@ struct Viewport {
     float planes_fov_aspect[4];
 };
 
+// The title's world ends at 16,384 m each way, which is also the host's limit for everything it
+// places. A camera asks the title for the streets around it, so it stays inside: a minute of fast
+// flight leads out, and so can the camera keys of a damaged clip.
+inline constexpr float world_limit = 16000.f;
+inline Vec3 inside_world(Vec3 p) {
+    for (float& v : p) v = v > world_limit ? world_limit : v < -world_limit ? -world_limit : v;
+    return p;
+}
+
 inline double dot(const Vec3& a, const Vec3& b) {
     return double(a[0])*b[0] + double(a[1])*b[1] + double(a[2])*b[2];
 }

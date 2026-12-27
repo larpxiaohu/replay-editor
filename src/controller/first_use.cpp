@@ -25,8 +25,8 @@ void Controller::toast(std::string text, uint64_t seconds) {
 
 void Controller::say(const std::string& status) {
     if (status.empty()) return;
-    const auto text = guide::plain_status(status);
-    toast(text.key ? label(text.key, text.english) : status, 5);
+    auto words = guide::spoken(status, [&](const char* key, const char* english) { return label(key, english); });
+    if (!words.empty()) toast(std::move(words), 5);
 }
 
 void Controller::keep_settings() {
@@ -112,9 +112,11 @@ void Controller::hint_way_back() {
 }
 
 void Controller::leave_editor(bool toTheGame) {
-    // A clip or film that played on would hold the game's camera and sound.
+    if (filmOn_) stop_film(false); // its end would open the window again
+    // A clip or film that played on would hold the game's camera and sound. Said even when it
+    // seems to stand: a Play pressed just before may not have come back from the worker yet.
     bool ignored = true;
-    if (toTheGame && model_.playing && model_.activeClip) edit_now({Action::togglePlayback, 0, 0, -1.}, ignored);
+    if (toTheGame && model_.activeClip) edit_now({Action::togglePlayback, 0, 0, -1.}, ignored);
     if (toTheGame && model_.moviePlaying && editing_) {
         ui::Command stop{Action::closeMovie};
         editing_->edit(stop, model_);
@@ -131,6 +133,7 @@ void Controller::leave_editor(bool toTheGame) {
     const bool director = directorActive_.load();
     const bool scene = sceneActive_.load();
     directorWindowBack_ = (director && (!toTheGame || model_.recording)) || (scene && !toTheGame);
+    if (toTheGame && !export_epoch_) resumeNative_.store(true); // the game has its camera from this picture on
     if (!toTheGame || directorWindowBack_ || (!director && !scene)) return;
     if (export_epoch_) leaveAfterExport_ = true; // the film needs the scene until it is written
     else if (director) director_teardown();
@@ -223,7 +226,14 @@ void Controller::jump_scene(double seconds) {
 void Controller::play_shot() {
     if (filmOn_) { stop_film(true); return; }
     if (shotPreview_.load()) { stop_shot(); return; }
-    if (export_epoch_ || !cameraKeyCount(model_)) {
+    if (export_epoch_) { say("Export already running."); return; }
+    // No shot yet: whoever flies in the clip wants to see it move. With the pad nothing else plays it.
+    if (!cameraKeyCount(model_) && sceneFreecam_.load() && model_.activeClip) {
+        bool ignored = true;
+        edit_now({Action::togglePlayback, 0, 0, model_.playing ? -1. : 1.}, ignored);
+        return;
+    }
+    if (!cameraKeyCount(model_)) {
         toast(guide::fill(label("fly.no_keys", "Set a camera key first: {key}"),
                           model_.padInUse ? guide::Device::pad : guide::Device::keyboard, activeSettings_.bindings));
         return;
@@ -297,6 +307,43 @@ void Controller::poll_scene_shortcuts() {
         sceneViewAlone_ = false;
         if (!hotkeys_.input.pad_chord_held()) submit({Action::toggleEditor});
     }
+}
+
+// In the Director's scene the flight had no key of its own: every actor meant a way through the
+// window, and with the pad nothing but View + Y led anywhere.
+void Controller::poll_director_shortcuts() {
+    const uint64_t gen = generation_.load();
+    if (!gen || !directorFreecam_.load() || visible_ || wants_text_ || export_epoch_) {
+        directorPlacePrev_ = directorPadPrimed_ = directorViewAlone_ = false;
+        directorPadPrev_ = 0;
+        return;
+    }
+    const auto place = [&] {
+        const auto& actors = model_.director.actors;
+        if (actors.empty()) return;
+        const auto* chosen = &actors.front();
+        for (const auto& a : actors) if (a.id == model_.director.selectedActor) chosen = &a;
+        ui::Command c{Action::directorPlaceActorAtCamera};
+        c.actor = chosen->id;
+        editor_.placeAsSet(c);
+        submit(c);
+        toast(std::string(label("director.place_at_camera", "Place at Free Camera")) + ": " + chosen->name, 2);
+    };
+    const auto keys = hotkeys_.input.flight_keys(gen);
+    const bool key = keys['M'] && !keys[0x11] && !keys[0xa2] && !keys[0xa3] && !keys[0x12] && !keys[0xa4] && !keys[0xa5];
+    if (key && !directorPlacePrev_) place();
+    directorPlacePrev_ = key;
+    const auto pad = hotkeys_.input.flight_pad(gen);
+    if (!pad.active) { directorPadPrimed_ = directorViewAlone_ = false; directorPadPrev_ = 0; return; }
+    if (!directorPadPrimed_) { directorPadPrimed_ = true; directorPadPrev_ = pad.buttons; return; }
+    const uint32_t rising = pad.buttons & ~directorPadPrev_, falling = directorPadPrev_ & ~pad.buttons;
+    directorPadPrev_ = pad.buttons;
+    if (rising & freecam::kPadA) place();
+    if (rising & freecam::kPadY) submit({Action::captureStill});
+    if (rising & freecam::kPadBack) directorViewAlone_ = pad.buttons == freecam::kPadBack;
+    else if (pad.buttons & ~freecam::kPadBack) directorViewAlone_ = false;
+    if ((falling & freecam::kPadBack) && std::exchange(directorViewAlone_, false) && !hotkeys_.input.pad_chord_held())
+        submit({Action::toggleEditor});
 }
 
 bool Controller::run_first_use_step(const CameraTestCommand& cmd, std::string& detail) {

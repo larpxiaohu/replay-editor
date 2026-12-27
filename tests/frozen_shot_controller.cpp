@@ -31,6 +31,11 @@ XiaohuModApiV3 v3{};
 XiaohuPreViewCallback viewCb{};
 std::atomic<uint64_t> epoch{1};
 bool paused{};
+// The world of a host that can take single steps while it stands still.
+float stepWanted{};
+double worldGone{};
+unsigned stepsTaken{}, stepsAsked{};
+bool stepsRefused{};
 unsigned cleanFrames{};
 std::mutex logMutex;
 std::vector<std::string> logLines;
@@ -42,6 +47,14 @@ bool hasLog(std::string_view needle) {
     return std::any_of(logLines.begin(), logLines.end(), [&](const std::string& line) {
         return line.find(needle) != std::string::npos;
     });
+}
+
+// Its next tick. Now and then the title is late with one.
+void tickWorld(uint64_t frame) {
+    if (!paused || stepWanted == 0 || frame % 7 == 3) return;
+    worldGone += stepWanted;
+    stepWanted = 0;
+    ++stepsTaken;
 }
 
 struct SyntheticModules : controller::Modules {
@@ -65,6 +78,7 @@ struct WarpHost {
     XiaohuViewPose lastPose{};
     bool lastApplied{};
     float greenScale{1.0f};
+    double shownWorld{};
 
     WarpHost() {
         ComPtr<IDXGIFactory4> factory;
@@ -101,11 +115,15 @@ struct WarpHost {
         b.Transition = {target.Get(), 0, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET};
         list->ResourceBarrier(1, &b);
         XiaohuViewPose pose{{1, 0, 0}, {0, 0, 1}, {0, -1, 0}, {0, 0, 0}, 60.f};
+        tickWorld(frameNo + 1);
         lastApplied = viewCb && viewCb(frameNo + 1, &pose);
         lastPose = pose;
+        // What moves is drawn a picture later than the camera that saw it, as cars may be.
+        const float red = std::clamp(float(shownWorld * 8), 0.f, 1.f);
+        shownWorld = worldGone;
         // Map camera X to green channel so exported pixels prove dolly motion.
         const float green = lastApplied ? std::clamp(pose.position[0] * greenScale, 0.f, 1.f) : 0.f;
-        const float color[]{0.f, green, 1.f, 1.f};
+        const float color[]{red, green, 1.f, 1.f};
         list->ClearRenderTargetView(rtv->GetCPUDescriptorHandleForHeapStart(), color, 0, nullptr);
         std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
         list->ResourceBarrier(1, &b);
@@ -124,7 +142,8 @@ struct WarpHost {
     }
 };
 
-bool verifyExportedDollyPixels(const fs::path& ffmpeg, const fs::path& mkv, const fs::path& scratchDir) {
+// The first pixel of every picture of the film, three bytes each.
+std::vector<uint8_t> filmPixels(const fs::path& ffmpeg, const fs::path& mkv, const fs::path& scratchDir) {
     const fs::path raw = scratchDir / L"dolly.rgb";
     const std::wstring cmd = L"\"" + ffmpeg.wstring() + L"\" -v error -y -i \"" +
         mkv.wstring() + L"\" -vf \"format=rgb24,crop=1:1:0:0\" -f rawvideo -pix_fmt rgb24 \"" + raw.wstring() + L"\"";
@@ -134,15 +153,19 @@ bool verifyExportedDollyPixels(const fs::path& ffmpeg, const fs::path& mkv, cons
     std::wstring mutableCmd = cmd;
     if (!CreateProcessW(nullptr, mutableCmd.data(), nullptr, nullptr, FALSE,
                         CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
-        return false;
+        return {};
     WaitForSingleObject(pi.hProcess, 15000);
     DWORD exitCode = 1;
     GetExitCodeProcess(pi.hProcess, &exitCode);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
-    if (exitCode != 0) return false;
+    if (exitCode != 0) return {};
     std::ifstream in(raw, std::ios::binary);
-    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), {});
+    return std::vector<uint8_t>((std::istreambuf_iterator<char>(in)), {});
+}
+
+bool verifyExportedDollyPixels(const fs::path& ffmpeg, const fs::path& mkv, const fs::path& scratchDir) {
+    const auto bytes = filmPixels(ffmpeg, mkv, scratchDir);
     if (bytes.size() < 9 || bytes.size() % 3 != 0) return false;
     const uint8_t firstGreen = bytes[1];
     const uint8_t midGreen = bytes[(bytes.size() / 6) * 3 + 1];
@@ -164,10 +187,21 @@ extern "C" __declspec(dllexport) const XiaohuModApi* xiaohu_get_mod_api(uint32_t
     return version == 3 && v3.on_pre_view ? &v3.prefix.prefix : nullptr;
 }
 
+extern "C" __declspec(dllexport) int32_t xiaohu_frozen_step_v1(float seconds) {
+    if (!paused || stepsRefused) return -1;
+    if (seconds == 0) return stepWanted == 0;
+    assert(seconds >= 1.f / 3001 && seconds <= 1.f / 30);
+    if (stepWanted != 0) return 0;
+    stepWanted = seconds;
+    ++stepsAsked;
+    return 1;
+}
+
 int wmain(int argc, wchar_t** argv) {
     assert(argc == 2 || argc == 3);
     const fs::path ffmpeg = argv[1];
-    const bool scriptMode = argc == 3 && std::wstring_view(argv[2]) == L"--script";
+    const bool slowMode = argc == 3 && std::wstring_view(argv[2]) == L"--slow";
+    const bool scriptMode = slowMode || (argc == 3 && std::wstring_view(argv[2]) == L"--script");
 
     const fs::path workDir = fs::current_path() /
         (std::wstring(scriptMode ? L"frozen-script-" : L"frozen-shot-") + std::to_wstring(GetCurrentProcessId()));
@@ -176,7 +210,8 @@ int wmain(int argc, wchar_t** argv) {
 
     if (scriptMode) {
         assert(SetEnvironmentVariableW(L"REPLAY_EDITOR_TEST_SCRIPT",
-            L"f2 freecam on; f4 dolly add; f6 move 1 0 0 0; f7 look -20 10; f8 dolly add; f10 dolly export"));
+            slowMode ? L"f2 freecam on; f4 dolly add; f6 move 1 0 0 0; f8 dolly add; f9 dolly world 25; f10 dolly length 0.5; f11 dolly export"
+                     : L"f2 freecam on; f4 dolly add; f6 move 1 0 0 0; f7 look -20 10; f8 dolly add; f10 dolly export"));
     } else {
         SetEnvironmentVariableW(L"REPLAY_EDITOR_TEST_SCRIPT", nullptr);
     }
@@ -229,6 +264,46 @@ int wmain(int argc, wchar_t** argv) {
             warp.step(5);
         }
         assert(!hasLog("Export failed:"));
+        if (slowMode) {
+            assert(hasLog("TEST dolly world percent=25.00 host=1"));
+            const auto film = findMkv(modules->exportDir);
+            const auto pixels = filmPixels(ffmpeg, film, workDir);
+            // 12 pictures: 11 steps of a quarter of a picture's time each, all of one length,
+            // though the title was late with some.
+            assert(pixels.size() == 12 * 3);
+            assert(stepsTaken == 11 && stepsAsked == 11);
+            assert(std::fabs(worldGone - 11 * .25 / 24) < 1e-5);
+            for (int i = 0; i < 12; ++i)
+                assert(std::fabs(pixels[i * 3] - i * .25 / 24 * 8 * 255) < 5);
+            // Nothing goes on once the film is made, nor while the path is played.
+            c.submit({ui::Action::frozenTogglePreview});
+            for (int i = 0; i < 20; ++i) warp.step(5);
+            assert(modules->lastSnapshot.frozen.previewing && stepsAsked == 11);
+            assert(modules->lastSnapshot.frozen.canSlow && modules->lastSnapshot.frozen.worldSpeed == .25f);
+            c.submit({ui::Action::frozenTogglePreview});
+            // 6 % of a 240th of a second is less than the title's shortest step: what is due
+            // comes together, and nothing is lost.
+            modules->exportDefaults.fpsNumerator = 240;
+            c.submit({ui::Action::frozenSetWorldSpeed, 0, 0, .06});
+            const double before = worldGone;
+            const auto filmed = [&] {
+                c.submit({ui::Action::frozenExportDolly});
+                warp.step(5);
+                warp.step(5);
+                const auto end = GetTickCount64() + 60000;
+                while (modules->lastSnapshot.status != "Export complete." && GetTickCount64() < end) warp.step(1);
+                assert(modules->lastSnapshot.status == "Export complete.");
+            };
+            filmed();
+            assert(stepsAsked == 11 + 59 && std::fabs(worldGone - before - 118 * .06 / 240) < 1e-4);
+            // A host that refuses: the world stands, the film is made all the same.
+            stepsRefused = true;
+            modules->exportDefaults.fpsNumerator = 24;
+            filmed();
+            assert(stepsAsked == 70 && hasLog("the host refused a step of the frozen world"));
+            fs::remove_all(workDir);
+            return 0;
+        }
         assert(hasLog("TEST dolly add ok count=1"));
         assert(hasLog("TEST look ok dyaw=-20.00 dpitch=10.00"));
         assert(hasLog("TEST dolly add ok count=2"));
@@ -237,6 +312,7 @@ int wmain(int argc, wchar_t** argv) {
         const auto mkv = findMkv(modules->exportDir);
         assert(!mkv.empty());
         assert(verifyExportedDollyPixels(ffmpeg, mkv, workDir));
+        assert(!stepsAsked && !modules->lastSnapshot.frozen.worldSpeed); // untouched: the world stands
         fs::remove_all(workDir);
         return 0;
     }
@@ -376,6 +452,25 @@ int wmain(int argc, wchar_t** argv) {
     warp.step(10);
     warp.step(10);
     assert(!paused && !modules->lastSnapshot.frozen.active);
+
+    // The editor's key opens the window of the Frozen Shot, the clock goes on standing, and its
+    // "Back to the game" leads into the game: no editor stays open behind it.
+    const auto settle = [&] { for (int i = 0; i < 6; ++i) warp.step(10); };
+    settle();
+    assert(freecamKey());
+    settle();
+    assert(paused && modules->lastSnapshot.frozen.active);
+    XiaohuInput f2Down{1, WM_KEYDOWN, 0, VK_F2, 0, nullptr}, f2Up{1, WM_KEYUP, 0, VK_F2, 0, nullptr};
+    for (int i = 0; i < 3; ++i) { // open, closed again: the flight goes on; open
+        assert(inputCb(&f2Down) && inputCb(&f2Up));
+        settle();
+        assert(paused && modules->lastSnapshot.frozen.active);
+    }
+    c.submit({ui::Action::toggleFreecam});
+    settle();
+    assert(!paused && !modules->lastSnapshot.frozen.active);
+    XiaohuInput wDown{1, WM_KEYDOWN, 0, 'W', 0, nullptr}, wUp{1, WM_KEYUP, 0, 'W', 0, nullptr};
+    assert(!inputCb(&wDown) && !inputCb(&wUp));
 
     fs::remove_all(workDir);
     return 0;

@@ -12,6 +12,7 @@
 #include <iostream>
 #include <map>
 #include <set>
+#include <thread>
 #include <vector>
 
 using namespace replay;
@@ -391,6 +392,29 @@ void test_etrk_v2_and_clip_v2_roundtrip(const fs::path& dir) {
             assert(seeked.vehicles->at(0).transform.axes == forwardSamples[idx].vehicles->at(0).transform.axes);
         }
     }
+
+    // Read ahead by a worker while another thread plays: the same frames, and no block too many.
+    SceneTrack{}.prefetch(0);
+    {
+        std::thread ahead([&] {
+            for (uint64_t us = 0; us <= track.duration_us() + 3000000; us += 10000) track.prefetch(us);
+        });
+        for (uint64_t us = 0; us <= track.duration_us(); us += 20000) {
+            Frame there, alone;
+            SceneTrack fresh;
+            assert(track.sample_at(us, there));
+            if (us % 500000) continue;
+            assert(SceneTrack::parse(reopened, fresh) && fresh.sample_at(us, alone));
+            assert(there.tick_id == alone.tick_id && there.characters->size() == alone.characters->size() &&
+                   there.characters->front().transform.position == alone.characters->front().transform.position);
+        }
+        ahead.join();
+    }
+    track.forget_decoded();
+    assert(!track.ready(0) && track.sample_at(0, forwardSamples[0]) && track.ready(0) && track.ready(1000000));
+    assert(!track.ready(1900000) && !track.ready(1000000, 1000000)); // the next block counts, too
+    track.prefetch(2000000);
+    assert(track.ready(1900000) && track.ready(1000000, 1000000) && !track.ready(5000000));
 
     // Verify old VCLP v1 clip still opens cleanly
     format::Clip v1Clip;
@@ -1407,6 +1431,34 @@ void test_v4_paint_ext_wheels_props_and_backward_compat(const fs::path& dir) {
     }
     assert(sawVehicleBones);
 
+    // The wheels go along with a vehicle: the steering out of any clip, how fast they turn only out of one
+    // whose recorder knew it.
+    const auto toldWheels = [&]() -> XiaohuPuppetPose {
+        for (const auto& p : host.applied.back().poses)
+            if (p.pose_flags & XIAOHU_PUPPET_POSE_WHEELS) return p;
+        return {};
+    };
+    const XiaohuPuppetPose oldWheels = toldWheels();
+    assert(oldWheels.puppet_id != 0 && !(oldWheels.pose_flags & XIAOHU_PUPPET_POSE_WHEEL_RATES));
+    assert(oldWheels.parent_puppet_id == 2500);
+    {
+        Frame rolling = crowded;
+        auto& w = *rolling.vehicles->at(0).wheel_state;
+        w.wheel_flags = XIAOHU_WHEEL_HAS_STEER | XIAOHU_WHEEL_SPIN_IS_RATE;
+        w.steer_rad = {-0.2f, -0.18f, 3.1f, 0.f}; // the third is read back to front
+        const float rates[4] = {30.f, -1.5f, 0.f, 900.f};
+        for (int i = 0; i < 4; ++i) w.spin_rad[i] = 3.1415926535f + rates[i] * XIAOHU_WHEEL_RATE_SCALE;
+        sceneHost.step_interactive(rolling, 0, false, focus);
+        const XiaohuPuppetPose p = toldWheels();
+        assert((p.pose_flags & XIAOHU_PUPPET_POSE_WHEEL_RATES) && (p.pose_flags >> XIAOHU_PUPPET_POSE_STEP_SHIFT));
+        assert(static_cast<std::int16_t>(p.parent_puppet_id & 0xFFFF) == -2000);
+        const auto tenths = [&](int i) {
+            const int v = int((p.parent_puppet_id >> (16 + 12 * i)) & 0xFFF);
+            return v >= 2048 ? v - 4096 : v;
+        };
+        assert(tenths(0) == 300 && tenths(1) == -15 && tenths(2) == 0 && tenths(3) == 2040);
+    }
+
     // Verify budget fills entirely with creatable peds + vehicles (1 player + 1 player veh + 9 peds + 9 vehs = 20),
     // with ZERO prop puppets attempted and ZERO failures!
     const auto sum = sceneHost.summary();
@@ -1831,6 +1883,109 @@ void test_people_of_left_out_cars_stay_out() {
     sceneHost.end(lease);
 }
 
+// A pigeon at the camera's feet does not take the place of a passer-by; and who is shown is not
+// sent away for somebody who is hardly nearer.
+void test_people_before_pigeons_and_no_taking_turns() {
+    SyntheticV4Host host;
+    V4SceneHost sceneHost(&host.api);
+    PuppetBudget budget{};
+    budget.max_nearby_peds = 2;
+    sceneHost.set_budget(budget);
+    const auto lease = sceneHost.acquire(host.valid_epoch);
+    assert(lease != 0);
+    Frame f{};
+    f.generation = 99;
+    f.tick_id = 1;
+    f.has_v2_scene = true;
+    f.props.emplace();
+    f.vehicles.emplace();
+    f.characters.emplace();
+    const auto add = [&](uint64_t id, float metres, uint32_t flags) {
+        Character c{};
+        c.stable_id = id;
+        c.model_hash = 0x10000 + id;
+        c.entity_flags = flags;
+        c.transform = make_yaw_transform(0, metres, 0, 0);
+        f.characters->push_back(c);
+    };
+    add(101, 4, XIAOHU_ENTITY_IS_ANIMAL);
+    add(102, 5, XIAOHU_ENTITY_IS_ANIMAL);
+    add(103, 9, 0);
+    add(104, 10, 0);
+    add(105, 10.5f, 0);
+    const auto there = [&](std::array<float, 3> camera) {
+        for (int i = 0; i < 6; ++i) { ++f.tick_id; sceneHost.step_interactive(f, 0, i == 0, camera); }
+        std::set<uint64_t> out;
+        for (const auto& e : sceneHost.summary().entries) out.insert(e.stable_id);
+        return out;
+    };
+    assert((there({0, 0, 0}) == std::set<uint64_t>{103, 104}));
+    assert((there({20, 0, 0}) == std::set<uint64_t>{103, 104})); // 105 is nearer now, but only just
+    assert((there({14, 0, 0}) == std::set<uint64_t>{104, 105})); // and here by far nearer than 103
+    BoneQts joint{};
+    joint.quat = {0, 0, 0, 1};
+    joint.scale = {1, 1, 1};
+    f.scene_flags = XIAOHU_SNAPSHOT_HAS_BONES_ACCUM;
+    add(106, 20, 0);
+    f.characters->back().qts_bones.assign(5, joint);
+    assert((there({3, 0, 0}).count(106) == 0)); // recorded movement, but more than twice as far
+    assert((there({7, 0, 0}).count(106) == 0));
+    sceneHost.end(lease);
+    const auto again = sceneHost.acquire(host.valid_epoch);
+    f.characters->back().transform = make_yaw_transform(0, 15, 0, 0);
+    assert((there({0, 0, 0}) == std::set<uint64_t>{103, 106})); // before one who would only be pushed along
+    assert(again != 0);
+    sceneHost.end(lease);
+}
+
+// The real host refuses the whole frame for one actor beyond its limits, and that reads as a lost
+// scene: a clip with one such actor could not be watched past it. He stays out, or has no joints.
+void test_one_odd_actor_does_not_end_the_scene() {
+    SyntheticV4Host fake;
+    auto& api = fake.api;
+    api.scene_capabilities |= XIAOHU_SCENE_POSE_OVERRIDE;
+    static decltype(api.scene_apply_frame) takes;
+    takes = api.scene_apply_frame;
+    api.scene_apply_frame = [](uint64_t lease, uint64_t serial, const XiaohuPuppetPose* poses, uint32_t count,
+                               const int32_t* calendar, uint32_t from, uint32_t to, float blend) -> int32_t {
+        for (uint32_t i = 0; i < count; ++i) {
+            for (const auto& row : poses[i].transform.axes) {
+                const float n = row[0] * row[0] + row[1] * row[1] + row[2] * row[2];
+                if (!(n > .01f && n < 100.f)) return 0;
+            }
+            for (uint32_t b = 0; b < poses[i].bone_count; ++b) {
+                for (float v : poses[i].bones[b].trans) if (!(std::fabs(v) < 1024.f)) return 0;
+                for (float v : poses[i].bones[b].scale) if (!(std::fabs(v) < 100.f)) return 0;
+            }
+        }
+        return takes(lease, serial, poses, count, calendar, from, to, blend);
+    };
+    V4SceneHost host(&api);
+    assert(host.acquire(fake.valid_epoch));
+    Frame f{};
+    f.generation = 77;
+    f.tick_id = 1;
+    f.has_v2_scene = true;
+    f.scene_flags = XIAOHU_SNAPSHOT_HAS_BONES_ACCUM;
+    auto& people = f.characters.emplace();
+    for (unsigned i = 0; i < 4; ++i) {
+        Character c{};
+        c.handle = c.stable_id = i + 1;
+        c.model_hash = 0x100 + i;
+        c.transform = Transform{{{{1,0,0},{0,1,0},{0,0,1}}}, {float(i), 0, 0}};
+        c.qts_bones.resize(3);
+        people.push_back(std::move(c));
+    }
+    people[1].transform.axes = {{{.05f,0,0},{0,.05f,0},{0,0,.05f}}};
+    people[2].qts_bones[1].trans[0] = 2000.f;
+    people[3].qts_bones[1].scale[2] = 150.f;
+    for (int i = 0; i < 6; ++i) assert(host.step_interactive(f, 1000 * i, i == 0) != V4SceneHost::StepResult::failed);
+    assert(host.active_lease());
+    const auto& shown = fake.applied.back();
+    assert(shown.poses.size() == 3); // the shrunken one stays out
+    assert(shown.poses[0].bone_count == 3 && shown.poses[1].bone_count == 0 && shown.poses[2].bone_count == 0);
+}
+
 int main() {
     const auto dir = fs::current_path() / ("v4-scene-test-" + std::to_string(GetCurrentProcessId()));
     fs::remove_all(dir);
@@ -1849,6 +2004,8 @@ int main() {
     test_director_take_is_recorded();
     test_gap_in_recorded_pose();
     test_people_of_left_out_cars_stay_out();
+    test_people_before_pigeons_and_no_taking_turns();
+    test_one_odd_actor_does_not_end_the_scene();
     fs::remove_all(dir);
     std::cout << "v4 scene tests passed\n";
     return 0;

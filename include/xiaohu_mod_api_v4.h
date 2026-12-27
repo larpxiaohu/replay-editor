@@ -128,8 +128,15 @@ enum XiaohuPuppetPoseFlags {
     XIAOHU_PUPPET_POSE_AUTO             = 0u,      /* infer dual-bank (2*M+1) vs accum-only (M) */
     XIAOHU_PUPPET_POSE_BONES_DUAL_BANK  = 1u << 0, /* bones = [Bank1(M) | Root(1) | Bank2(M)] */
     XIAOHU_PUPPET_POSE_BONES_ACCUM_ONLY = 1u << 1, /* bones = Bank2(M) only */
-    XIAOHU_PUPPET_POSE_PROP_ATTACH      = 1u << 2  /* PROP only: held by parent_puppet_id at seat_or_slot
+    XIAOHU_PUPPET_POSE_PROP_ATTACH      = 1u << 2, /* PROP only: held by parent_puppet_id at seat_or_slot
                                                       (XiaohuAttachSlot); transform is relative to that bone */
+    XIAOHU_PUPPET_POSE_WHEELS           = 1u << 3, /* VEHICLE only: parent_puppet_id holds how its wheels are.
+                                                      Lowest 16 bits: steering of the front wheels, signed,
+                                                      1/10000 rad, to the left. Then, with WHEEL_RATES, 12 bits
+                                                      for each of the first four wheels: how fast it turns,
+                                                      signed, 1/10 rad/s, forward positive. Older hosts do not
+                                                      look at either. */
+    XIAOHU_PUPPET_POSE_WHEEL_RATES      = 1u << 4
 };
 
 enum XiaohuAttachSlot {
@@ -144,7 +151,8 @@ enum XiaohuEntityFlags {
     XIAOHU_ENTITY_IS_LOCAL_PLAYER = 1u << 0,
     XIAOHU_ENTITY_IS_PUPPET       = 1u << 1,
     XIAOHU_ENTITY_HAS_OUTFIT      = 1u << 2,
-    XIAOHU_ENTITY_HAS_LIGHTS      = 1u << 3
+    XIAOHU_ENTITY_HAS_LIGHTS      = 1u << 3,
+    XIAOHU_ENTITY_IS_ANIMAL       = 1u << 4  /* PED only: a bird, a fish, a dog */
 };
 
 enum XiaohuPuppetDescFlags {
@@ -191,8 +199,11 @@ enum XiaohuVehiclePaintExtFlags {
 
 enum XiaohuVehicleWheelFlags {
     XIAOHU_WHEEL_HAS_STEER = 1u << 0,
-    XIAOHU_WHEEL_HAS_SPIN  = 1u << 1
+    XIAOHU_WHEEL_HAS_SPIN  = 1u << 1, /* before 27 Dec 2026; says nothing, it was read at the wrong place */
+    XIAOHU_WHEEL_SPIN_IS_RATE = 1u << 2 /* spin_rad = pi + rate * XIAOHU_WHEEL_RATE_SCALE (rad/s, forward
+                                           positive): always inside one turn, so angles and rates blend alike */
 };
+#define XIAOHU_WHEEL_RATE_SCALE 0.0031415927f
 
 /* 48 bytes, align 4 */
 typedef struct XiaohuEntityAppearance {
@@ -236,8 +247,8 @@ typedef struct XiaohuVehicleWheelState {
     uint8_t  wheel_flags;                       /* offset 1:  XiaohuVehicleWheelFlags */
     uint16_t reserved;                          /* offset 2:  0 */
     float    steer_rad[XIAOHU_VEHICLE_WHEEL_MAX]; /* offset 4:  signed wheel steer angle (rad, +left / -right) */
-    float    spin_rad[XIAOHU_VEHICLE_WHEEL_MAX];  /* offset 36: wheel rotation angle [0, 2*pi) rad ([wheel+0x12f4]) */
-    float    angular_vel;                       /* offset 68: representative angular velocity rad/s ([wheel+0x12fc]) */
+    float    spin_rad[XIAOHU_VEHICLE_WHEEL_MAX];  /* offset 36: see XIAOHU_WHEEL_SPIN_IS_RATE */
+    float    angular_vel;                       /* offset 68: the fastest wheel, rad/s (with SPIN_IS_RATE) */
 } XiaohuVehicleWheelState;
 
 /* 48 bytes, align 4 */

@@ -4,6 +4,7 @@
 #include "replay/marker_format.hpp"
 #include "replay/entity_tracks.hpp"
 #include "replay/gallery.hpp"
+#include <algorithm>
 #include <cassert>
 
 using namespace replay;
@@ -161,6 +162,55 @@ int main() {
         std::vector<format::Cue> stored;
         assert(format::read_cues(s.projectDocument->clips.front().edits,stored));
         assert(overlay::cue_composition(stored,2450000).transitions.front().kind==overlay::TransitionKind::Dissolve);
+        // Undo on the film page: the title goes and the mark set before it stays. The title used to
+        // be no step of its own there, and went together with the one before it.
+        const auto titles=[&]{ return std::count_if(s.cues.begin(),s.cues.end(),[](auto& q){return q.kind==format::CueKind::title;}); };
+        c.submit({A::openSegment,0,0,0,{},project,first});
+        wait([&]{return s.activeSegment==first;});
+        const auto had=titles();
+        ui::Command film{A::addMark}; film.project=project; film.value=1;
+        c.submit(film);
+        wait([&]{return s.film.marks.size()==1;});
+        ui::Command late{A::addCue,clip,0,0,{},project,first};
+        late.cue={format::CueKind::title,600,900,"Second title"};
+        c.submit(late);
+        wait([&]{return titles()==had+1;});
+        film.action=A::undoFilm; film.value=0;
+        c.submit(film);
+        wait([&]{return titles()==had;});
+        assert(s.film.marks.size()==1);
+        film.action=A::redoFilm;
+        c.submit(film);
+        wait([&]{return titles()==had+1;});
+        film.action=A::undoFilm;
+        c.submit(film);
+        wait([&]{return titles()==had;});
+        // A name that differs in its capitals only is another name.
+        ui::Command rename{A::renameProject}; rename.project=project; rename.text="lap ONE";
+        c.submit(rename);
+        wait([&]{return s.projects.size()==1 && s.projects[0].name=="lap ONE";});
+        rename.text="Lap one";
+        c.submit(rename);
+        wait([&]{return s.projects.size()==1 && s.projects[0].name=="Lap one";});
+        assert(s.projects[0].id==project && s.activeProject==project);
+        // The next clip of the film is gone from the folder: the film ends and says which one it was.
+        // It stood still for good, with the editor put away.
+        const auto lost=root/"clips"/"second.vclip";
+        fs::copy_file(path,lost);
+        c.submit({A::refreshMovies});
+        wait([&]{return s.clips.size()==2;});
+        const auto other=s.clips[0].name=="second.vclip" ? s.clips[0].id : s.clips[1].id;
+        const auto parts=s.segments.size();
+        c.submit({A::appendSegment,other,0,0,{},project});
+        wait([&]{return s.segments.size()==parts+1 && s.film.length>0;});
+        fs::remove(lost);
+        ui::Command play{A::playFilm}; play.project=project; play.value=s.segments.back().filmStart-.3;
+        c.submit(play);
+        wait([&]{return s.status.find("Could not open project clip second.vclip")!=std::string::npos;});
+        wait([&]{return !s.film.playing && !s.playing;});
+        film.action=A::undoFilm; film.value=0;
+        c.submit(film);
+        wait([&]{return s.segments.size()==parts;});
         ui::Command grade{A::setExportGrade}; grade.exportGrade={fx::Look::warm,.5f};
         c.submit(grade);
         c.submit({A::openClip,clip});

@@ -99,4 +99,16 @@ int main() {
     frame = {};
     assert(!controller.update(frame,input,{},1.f));
     assert(!controller.active());
+
+    // At the end of the world the camera stops, and comes away from there.
+    camera::Pose far{{1,0,0},{0,0,1},{0,-1,0},{0,15990.f,30.f},60.f};
+    assert(controller.start(far));
+    Settings fast;
+    fast.baseSpeed = 600.f;
+    std::optional<camera::Pose> at;
+    for (int i=0;i<120;++i) at = controller.advance(input,fast,1.f/60.f);
+    assert(at && at->position[1]==camera::world_limit && std::abs(at->position[2]-30.f)<1e-3f);
+    keys['W']=false; keys['S']=true;
+    for (int i=0;i<60;++i) at = controller.advance(keyboard(keys,0,0),fast,1.f/60.f);
+    assert(at && at->position[1]<15800.f);
 }

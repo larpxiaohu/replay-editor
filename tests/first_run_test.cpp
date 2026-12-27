@@ -94,7 +94,17 @@ int main() {
         const std::string plain = text.english;
         for (const char* term : {"session", "host", "Host", "ETRK", "lease", "track", "verified"}) assert(!has(plain, term));
     }
-    assert(!plain_status("Settings saved and applied.").key && !plain_status("").key);
+    assert(!plain_status("Something new.").key && !plain_status("").key);
+    // The end of a film: plain, with the name of what was kept, and nothing of what only the log needs.
+    const Label english = [](const char*, const char* text) { return text; };
+    const auto full = spoken("Drive D: is almost full, so the export ended early. The first 0:12 min were kept as \"Trip_unfinished.mp4\".", english);
+    assert(has(full, "room on the drive") && has(full, "Trip_unfinished.mp4") && !has(full, "0:12"));
+    assert(has(spoken("FFmpeg, the program that writes the film, is not installed. (x)", english), "launcher"));
+    const auto other = spoken("Export complete. This PC could not encode with NVIDIA AV1. The film was made with H.264 on the processor.", english);
+    assert(has(other, "ready") && has(other, "H.264 on the processor") && !has(other, "NVIDIA"));
+    assert(has(spoken("Export complete. Warning: Selected range has picture gaps (64.0% covered; missing intervals render black).", english), "black"));
+    assert(has(spoken("3 cuts were moved to the beat.", english), "3") && spoken("Frozen free camera active.", english).empty());
+    assert(spoken("Something new.", english) == "Something new." && spoken("", english).empty());
 
     // File names as times, everything else as it is.
     const auto now = std::chrono::system_clock::now().time_since_epoch();

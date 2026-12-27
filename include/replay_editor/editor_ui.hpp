@@ -213,6 +213,8 @@ struct SceneActor {
     replay::freecam::Vec3 rotation{};
     std::string name;
 };
+// How fast the world may go on while the film of a Frozen Shot is made. 0: it stands.
+inline constexpr float worldSpeeds[]{0.f, .04f, .06f, .12f, .25f};
 struct FrozenShotState {
     bool active{};
     bool hasTitlePublisher{};
@@ -230,6 +232,8 @@ struct FrozenShotState {
     float smoothing{1.0f};
     double durationSeconds{4.0};
     double previewSeconds{0.0};
+    bool canSlow{};        // the host can take single steps in a frozen world
+    float worldSpeed{};    // one of worldSpeeds
     std::array<float, 3> position{};
     std::array<float, 3> rotationDegrees{};
     std::size_t markerCount{};
@@ -500,7 +504,7 @@ enum class Action {
     frozenTogglePreview, frozenScrubPreview, frozenExportDolly,
     frozenSetDuration, frozenSetSpeedScale, frozenSetFov,
     frozenSetSensitivity, frozenSetInvertY, frozenSetSmoothing,
-    frozenToggleBanner, captureStill,
+    frozenToggleBanner, captureStill, frozenSetWorldSpeed,
     directorNewScene = 220, directorSaveScene, directorLoadScene, directorDeleteScene,
     directorRefreshScenes, directorAddActor, directorRemoveActor, directorSelectActor,
     directorUpdateActor, directorPlaceActorAtCamera, directorCaptureActorPose,
@@ -614,7 +618,10 @@ public:
     // What to do now, at the bottom of the screen. While flying also the controls.
     void drawNowLine(const Snapshot& snapshot, Services& services, bool editorOpen);
     void drawToast(const std::string& text);
-    void drawFrozenShotHud(const Snapshot& snapshot, Services& services);
+    // `open`: the player asked for the window. Its buttons then take the pointer and the pad.
+    void drawFrozenShotHud(const Snapshot& snapshot, Services& services, bool open = false);
+    // Asks before a film that is being written is thrown away. True: stop it.
+    static bool stopExport(Services& services, bool exporting, bool pressed);
     void drawHelpOverlay(const Snapshot& snapshot, Services& services, bool& open);
     void draw(const Snapshot& snapshot, Services& services);
     // Test runs: goes to a page by its name, for a picture of it. The clip's own
@@ -626,6 +633,13 @@ public:
         return false;
     }
     void drawCameraPath(Services& services); // over the picture, while the free camera flies
+    bool onFilmPage() const noexcept { return page_ == Page::projects; }
+    // An actor is put before the camera as the Director's page says.
+    void placeAsSet(Command& place) const {
+        place.value = directorPlaceDistance_;
+        place.director.flag = directorFaceCamera_;
+        place.director.onGround = directorPropOnGround_;
+    }
 private:
     enum class Page { home, gallery, edit, projects, movies, director, settings };
     Page page_{Page::home}, drawnPage_{Page::home};
@@ -673,7 +687,7 @@ private:
     bool hintPad_{}, hintBuffer_{};
     replay::input::Bindings hintKeys_{};
     const char* keyHint(const Snapshot&, Services&);
-    float placedWidth_{}, placedHeight_{}, width_{}, wantedHeight_{};
+    float placedWidth_{}, placedHeight_{}, helpWidth_{}, helpHeight_{}, width_{}, wantedHeight_{};
     // The layout for wide pictures (wide_layout.hpp): a bar at the top, the time line along the
     // lower edge, the settings of what is chosen at the right, the game free in the middle.
     bool wideFits(Services&);
@@ -683,7 +697,10 @@ private:
     void pageBody(const Snapshot&, Services&, const Clip*, bool focusPage, Page previous, bool& open);
     int barFrame_{};   // the last frame that had the bar
     float barBottom_{}, hudRight_{}, nowTop_{}, lineHeight_{};
-    bool wasWide_{};
+    bool wasWide_{}, frozenOpen_{};
+    std::string statusSeen_;
+    double statusAt_{-10};
+    unsigned leftFrom_{}; // the pad's or arrow keys' press to the left, until it is known where it led
     void guide(const Snapshot&, Services&);
     void settingsPage(const Snapshot&, Services&);
     bool directorAnimAsked_{};
@@ -729,6 +746,10 @@ private:
     int selectedMusic_{-1}, musicDraftFor_{-1}, titlePlace_{};
     FilmMusic musicDraft_{};
     bool musicHeld_{}, soundHeld_{}, rangeHeld_{};
+    bool musicChosen_{};                 // the song was picked last, not the clip
+    bool linePulled_{};                  // the slider under the film's line
+    double linePull_{}, lineSent_{};
+    bool revealMovie_{};                 // bring what belongs to the film just chosen into view
     float soundDraft_[2]{100, 2}, range_[2]{}, joinDraft_{.8f};
     Id joinDraftFor_{}, rangeFor_{};
     std::string musicFolder_;

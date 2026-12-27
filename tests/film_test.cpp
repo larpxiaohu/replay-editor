@@ -410,7 +410,7 @@ void editing() {
     const ui::CameraPath* line{};
     int frames = 0;
     do {
-        line = builder.update(path, {}, nullptr, [&](double) { return sc; }, std::chrono::microseconds(0));
+        line = builder.update(path, {}, nullptr, [&](double) { return sc; }, [](double) { return true; }, std::chrono::microseconds(0));
         CHECK(line && ++frames < 2000, "the line never ends");
     } while (!builder.complete());
     CHECK(frames > 5 && line->keys.size() == path.size(), "%d frames, %zu keys", frames, line->keys.size());
@@ -423,8 +423,24 @@ void editing() {
     }
     CHECK(cuts == 1, "%d cuts", cuts);
     path[0].position[0] = 3;
-    builder.update(path, {}, nullptr, [&](double) { return sc; });
+    builder.update(path, {}, nullptr, [&](double) { return sc; }, [](double) { return true; });
     CHECK(line->points.front().position[0] == 3, "an edit does not show");
+    // A part of the clip that is still being read holds up the line and not the picture; one
+    // that never comes holds it up for a while only.
+    path[0].position[0] = 4;
+    double here = 0;
+    const auto drawn = [&] {
+        const auto* l = builder.update(path, {}, nullptr, [&](double) { return sc; }, [&](double t) { return t <= here; }, std::chrono::seconds(1));
+        return l->points.empty() ? -1. : l->points.back().seconds;
+    };
+    for (int i = 0; i < 100; ++i) CHECK(drawn() == 0, "the line did not wait");
+    here = 2;
+    CHECK(drawn() == 2, "the line did not go on");
+    for (int i = 0; i < 260; ++i) drawn();
+    CHECK(drawn() > 2, "the line waits for ever");
+    CHECK(!replay::controller::CameraPathBuilder::rides(path), "free keys need nothing of the clip");
+    path[1].lookAt = {2,0};
+    CHECK(replay::controller::CameraPathBuilder::rides(path), "a key that looks at somebody does");
 }
 
 void anything() {

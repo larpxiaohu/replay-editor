@@ -225,9 +225,12 @@ bool Controller::director_anim_script(const CameraTestCommand& cmd, uint64_t fra
                 have = true;
             };
             if (cmd.key == "any") {
+                // Not everybody the same: each actor takes the next one of those this game has.
+                std::vector<const director::AnimChoice*> here;
                 for (const auto& choice : directorAnims_.choices()) {
-                    if (!have && choice.availability == director::AnimAvailability::available) take(choice);
+                    if (choice.availability == director::AnimAvailability::available) here.push_back(&choice);
                 }
+                if (!here.empty()) take(*here[(a->id - 1) % here.size()]);
                 // None of the known names is in this game: the first group with a clip of a second.
                 const auto& groups = directorAnims_.dictionaries();
                 while (!have && scriptAnimGroup_ < groups.size() && in_time()) {

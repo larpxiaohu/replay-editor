@@ -20,9 +20,10 @@ std::uint32_t anim_hash(std::string_view name) noexcept;
 // "0x1234abcd" is taken as the number itself, everything else as a name.
 bool parse_anim_token(std::string_view token, std::uint32_t& hash) noexcept;
 
+// Hashes, not names: the game gives up the names of its animations, but not those of their groups.
 struct AnimCandidate {
-    const char* dict;
-    const char* clip;
+    std::uint32_t dict;
+    std::uint32_t clip;
 };
 // One thing a person can do, with every place where the game may keep it, best first.
 struct AnimPreset {

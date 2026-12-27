@@ -76,6 +76,14 @@ No card writes H.264 wider than 4096 pixels, so such a film (5120 x 1440) become
 
 A finished `.mp4` is an ordinary one, with its index at the end. FFmpeg 7.1 or newer is required for `hybrid_fragmented`. `delay_moov` is needed with it: without it the picture starts two frames after the sound. Paths longer than 260 characters work. The PC does not go to sleep during an export.
 
+## World speed in a Frozen Shot
+
+At 0 % (always, unless the player chooses otherwise) the world stands while the film is made. At 4, 6, 12 or 25 % every new picture of the film gives it one step, as long as the picture lasts times that speed (`xiaohu_frozen_step_v1`, `Controller::world_stands_at`). The pictures the game shows meanwhile get none, and none of them is filmed before the step is in it, so the film is even however slow the PC is. The title knows no step under 1/3000 s: what is due and shorter waits for the next picture (3 % at 120 pictures a second: every second one). With motion blur each moment of the shutter counts like a picture.
+
+The preview does not move the world: a step cannot be taken back, and playing the path twice would use the moment up. A second film begins where the first ended. The choice is back at 0 % with every new freeze. The film has no sound, as before. The editor holds the pad and the keys all the while, so the player lets go of what they were doing. A host without the export does not show the row.
+
+In a test script: `dolly world <0, 4, 6, 12 or 25>` and `dolly length <seconds>` before `dolly export`.
+
 ## Shutter and time-lapse
 
 For rendered films (3D Replay, mixed projects, Frozen Shot) motion blur is a real shutter: every frame of the film is rendered as eight moments, and the first 2, 4, 6 or 8 of them (90, 180, 270, 360 degrees) are averaged in linear light. The moments the shutter is closed for are skipped, so 180 degrees costs four times the render time and 360 degrees eight times. `Settings::subSamples` counts them; `frames` and `fpsNumerator` count moments. Recorded pictures at normal speed have no moments in between, so FFmpeg blends neighbouring frames (`tmix`) as before.

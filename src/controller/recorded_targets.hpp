@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <utility>
 
 namespace replay::controller {
@@ -206,7 +207,12 @@ private:
 class RecordedTargets {
     struct Record { uint64_t us; uint32_t offset, bytes; };
     std::vector<Record> records_;
-    tracks::SceneTrack sceneTrack_;
+    // Shared with whoever plays the clip: one copy of the recording, and of what is decoded of it.
+    std::shared_ptr<const tracks::SceneTrack> sceneTrack_ = no_track();
+    static const std::shared_ptr<const tracks::SceneTrack>& no_track() {
+        static const auto none = std::make_shared<const tracks::SceneTrack>();
+        return none;
+    }
     std::vector<tracks::SceneTrack::ActorSummary> actorSummaries_;
     uint64_t cachedSceneUs_{UINT64_MAX};
     size_t track_{}, cached_=SIZE_MAX;
@@ -232,20 +238,25 @@ class RecordedTargets {
                 auto& boneList = bonesByActor[id];
                 boneList.clear();
                 scene::populate_entity_bones(id, e.transform, e.bone_layout_id, e.qts_bones,
-                                             sceneFlags, &sceneTrack_, boneList, boneTransforms_);
+                                             sceneFlags, sceneTrack_.get(), boneList, boneTransforms_);
             }
         }
     }
 public:
-    const tracks::SceneTrack& scene_track() const noexcept { return sceneTrack_; }
+    const tracks::SceneTrack& scene_track() const noexcept { return *sceneTrack_; }
+    // Null for a clip without a 3D recording.
+    std::shared_ptr<const tracks::SceneTrack> shared_scene_track() const {
+        return sceneTrack_->empty() ? nullptr : sceneTrack_;
+    }
     void index(const format::Clip& clip) {
         *this={};
         // Prefer seekable ETRK v2/v3 SceneTrack for interpolated entity and bone targeting.
-        if (tracks::SceneTrack::parse(clip, sceneTrack_) && !sceneTrack_.empty()) {
-            actorSummaries_ = sceneTrack_.list_actors();
+        tracks::SceneTrack parsed;
+        if (tracks::SceneTrack::parse(clip, parsed) && !parsed.empty()) {
+            actorSummaries_ = parsed.list_actors();
+            sceneTrack_ = std::make_shared<const tracks::SceneTrack>(std::move(parsed));
             return;
         }
-        sceneTrack_ = {};
         for (size_t i=0;i<clip.tracks.size();++i) {
             const auto& t=clip.tracks[i];
             if (t.tag!=format::fourcc('S','N','A','P') || t.version!=1) continue;
@@ -269,13 +280,13 @@ public:
     }
     void sample(const format::Clip& clip,double seconds,ui::Snapshot& snapshot) {
         auto us=uint64_t(std::max<long long>(0, std::llround(seconds*1000000)));
-        if (!sceneTrack_.empty()) {
+        if (!sceneTrack_->empty()) {
             if (us == cachedSceneUs_ && (!snapshot.sceneActors.empty() == !actorSummaries_.empty())) return;
             cachedSceneUs_ = us;
             camera_.reset(); transforms_.clear(); boneTransforms_.clear(); names_.clear();
             std::map<ui::Id, std::vector<ui::NamedTarget>> bonesByActor;
             tracks::Frame frame;
-            if (sceneTrack_.sample_at(us, frame)) {
+            if (sceneTrack_->sample_at(us, frame)) {
                 camera_ = frame.camera;
                 collect_scene(frame.characters, frame.scene_flags, bonesByActor);
                 collect_scene(frame.vehicles, frame.scene_flags, bonesByActor);
@@ -333,7 +344,7 @@ public:
     }
     auto camera() const {return camera_;}
     double step(double seconds,bool forward) const {
-        if (!sceneTrack_.empty()) return sceneTrack_.step_seconds(seconds, forward);
+        if (!sceneTrack_->empty()) return sceneTrack_->step_seconds(seconds, forward);
         if (records_.empty()) return seconds+(forward ? 1. : -1.)/30.;
         auto us=uint64_t(std::llround(seconds*1000000));
         if (forward) {
@@ -345,7 +356,7 @@ public:
     }
     std::optional<markers::Transform> target(ui::TargetBinding binding, double seconds) const {
         if (!binding.entity) return {};
-        if (!sceneTrack_.empty()) {
+        if (!sceneTrack_->empty()) {
             const auto us = uint64_t(std::max<long long>(0, std::llround(seconds * 1000000)));
             if (us == cachedSceneUs_) {
                 if (!binding.bone) {
@@ -356,7 +367,7 @@ public:
                     if (bfound != boneTransforms_.end()) return bfound->second;
                 }
             }
-            return scene::resolve_scene_track_target(sceneTrack_, binding, seconds);
+            return scene::resolve_scene_track_target(*sceneTrack_, binding, seconds);
         }
         if (binding.bone) {
             auto bfound = boneTransforms_.find({binding.entity, binding.bone});
@@ -372,7 +383,7 @@ public:
         out.target=[](void* ctx,ui::TargetBinding b,double s){
             return static_cast<RecordedTargets*>(ctx)->target(b, s);
         };
-        if (!sceneTrack_.empty()) scene::attach_scene_track<RecordedTargets>(out);
+        if (!sceneTrack_->empty()) scene::attach_scene_track<RecordedTargets>(out);
         out.context=this;
         return out;
     }

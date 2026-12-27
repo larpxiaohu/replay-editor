@@ -19,126 +19,94 @@ constexpr std::size_t max_dictionaries = 1u << 18;
 constexpr std::uint32_t max_clips = 4096;
 constexpr std::size_t max_own = 200;
 
-// Names of the kind this family of games has used for its clips. Which of them this game
-// has is found out while it runs; what is missing is shown as missing.
-constexpr AnimCandidate idle[] = {
-    {"amb@world_human_hang_out_street@male_a@idle_a", "idle_a"},
-    {"amb@world_human_hang_out_street@male_b@base", "base"},
-    {"amb@world_human_stand_impatient@male@no_sign@base", "base"},
-    {"move_m@generic", "idle"},
-    {"move_f@generic", "idle"},
+// Seen in the game, one by one (docs/ANIMATIONS.md). The game keeps the names of its animations,
+// the groups it knows by number only. What a version of the game does not have is left out.
+constexpr AnimCandidate idle_[] = {
+    {0x6254b734, 0x44e21c90}, // base, 14 s, looks about
 };
-constexpr AnimCandidate armsCrossed[] = {
-    {"amb@world_human_hang_out_street@female_arms_crossed@base", "base"},
-    {"amb@world_human_hang_out_street@female_arms_crossed@idle_a", "idle_a"},
-    {"amb@world_human_hang_out_street@male_c@base", "base"},
+constexpr AnimCandidate arms_[] = {
+    {0xcddc99fe, 0x53b16c5d}, // stand_browse_armscrossed_a_trans_stand_armscrossed_left
+    {0xf6fe48ca, 0x44e21c90}, // base, arms held before the body
 };
-constexpr AnimCandidate talk[] = {
-    {"missfbi3_party_d", "stand_talk_loop_a_male1"},
-    {"gestures@m@standing@casual", "gesture_easy_now"},
-    {"gestures@m@standing@casual", "gesture_what_hard"},
-    {"gestures@f@standing@casual", "gesture_easy_now"},
-    {"special_ped@jessie@monologue_1@monologue_1c", "jessie_ig_1_p1_heydudes555_773"},
+constexpr AnimCandidate hips_[] = {
+    {0xb6546bee, 0x44e21c90}, // base
 };
-constexpr AnimCandidate sitChair[] = {
-    {"amb@prop_human_seat_chair@male@generic@base", "base"},
-    {"amb@prop_human_seat_chair_mp@male@generic@base", "base"},
-    {"timetable@ron@ig_3_couch", "base"},
-    {"timetable@reunited@ig_10", "base_amanda"},
+constexpr AnimCandidate talk_[] = {
+    {0xfa7b99b6, 0x950a257d}, // f_phone_punct_frontmid_lr_002, both hands
+    {0xcab0d0d0, 0x4f9b8cb6}, // wyman_pos_punct_wave_frontmid_r_001
 };
-constexpr AnimCandidate sitGround[] = {
-    {"amb@world_human_picnic@male@base", "base"},
-    {"amb@world_human_picnic@female@base", "base"},
-    {"amb@world_human_stupor@male@base", "base"},
+constexpr AnimCandidate laugh_[] = {
+    {0xfc2f7d2e, 0x03ffc024}, // st_hap_laughclap_frontmid_lr_b_001
+    {0xfa7b99b6, 0x3d33c14f}, // f_pos_laugh_frontmid_lr_007
 };
-constexpr AnimCandidate lean[] = {
-    {"amb@world_human_leaning@male@wall@back@foot_up@base", "base"},
-    {"amb@world_human_leaning@male@wall@back@hands_together@base", "base"},
-    {"amb@world_human_leaning@male@wall@back@legs_crossed@base", "base"},
-    {"amb@world_human_leaning@female@wall@back@hand_up@base", "base"},
+constexpr AnimCandidate shrug_[] = {
+    {0xfa7b99b6, 0xb0c37971}, // fnu_con_shrug_sidemid_lr_004
 };
-constexpr AnimCandidate smoke[] = {
-    {"amb@world_human_smoking@male@male_a@base", "base"},
-    {"amb@world_human_smoking@male@male_b@base", "base"},
-    {"amb@world_human_smoking@female@base", "base"},
-    {"amb@world_human_aa_smoke@male@idle_a", "idle_a"},
+constexpr AnimCandidate point_[] = {
+    {0xfa1aba4c, 0xc91309e3}, // shov_neutr_point_frontmid_r_001
 };
-constexpr AnimCandidate phoneCall[] = {
-    {"cellphone@", "cellphone_call_listen_base"},
-    {"amb@world_human_stand_mobile@male@standing@call@base", "base"},
-    {"cellphone@female", "cellphone_call_listen_base"},
+constexpr AnimCandidate wave_[] = {
+    {0xfa1aba4c, 0x0562c4d8}, // fst_pos_wave_fronthigh_r_002
+    {0xfa7b99b6, 0x2bd28f21}, // f_pos_greet_frontmid_r_015
 };
-constexpr AnimCandidate phoneText[] = {
-    {"cellphone@", "cellphone_text_read_base"},
-    {"amb@world_human_stand_mobile@male@text@base", "base"},
-    {"amb@world_human_stand_mobile@female@text@base", "base"},
+constexpr AnimCandidate cheer_[] = {
+    {0xfa7b99b6, 0x23e617f1}, // f_cheer_punct_fronthigh_lr_001
 };
-constexpr AnimCandidate film[] = {
-    {"amb@world_human_mobile_film_shocking@male@base", "base"},
-    {"amb@world_human_mobile_film_shocking@female@base", "base"},
+constexpr AnimCandidate phone_[] = {
+    {0xf989bc1d, 0x44e21c90}, // base, phone at the ear
 };
-constexpr AnimCandidate drink[] = {
-    {"amb@world_human_drinking@coffee@male@base", "base"},
-    {"amb@world_human_drinking@beer@male@base", "base"},
-    {"amb@world_human_drinking@beer@female@base", "base"},
+constexpr AnimCandidate text_[] = {
+    {0xd57d58f1, 0x44e21c90}, // base, phone in both hands
 };
-constexpr AnimCandidate dance[] = {
-    {"anim@amb@nightclub@dancers@crowddance_facedj@", "hi_dance_facedj_09_v1_male^1"},
-    {"anim@amb@nightclub@mini@dance@dance_solo@male@var_a@", "med_center"},
-    {"amb@world_human_partying@female@partying_beer@base", "base"},
-    {"amb@world_human_strip_watch_stand@male_a@base", "base"},
-    {"mini@strip_club@private_dance@part1", "priv_dance_p1"},
+constexpr AnimCandidate selfie_[] = {
+    {0x1030f913, 0x5bec12f6}, // b_camera_selfie_trans_stand_cellphone_a
 };
-constexpr AnimCandidate cheer[] = {
-    {"amb@world_human_cheering@male_a", "base"},
-    {"amb@world_human_cheering@female_a", "base"},
+constexpr AnimCandidate smoke_[] = {
+    {0x3a20d42e, 0xb3d691be}, // smoke_d, 17 s
+    {0xf4efbb5f, 0x20106a34}, // smoke_a
 };
-constexpr AnimCandidate wave[] = {
-    {"friends@frj@ig_1", "wave_a"},
-    {"anim@mp_player_intcelebrationmale@wave", "wave"},
-    {"anim@mp_player_intcelebrationfemale@wave", "wave"},
-    {"friends@frj@ig_1", "wave_b"},
+constexpr AnimCandidate drink_[] = {
+    {0x775e5f4a, 0x8ddffb3c}, // drink_a
 };
-constexpr AnimCandidate handsUp[] = {
-    {"random@mugging3", "handsup_standing_base"},
-    {"missminuteman_1ig_2", "handsup_base"},
-    {"ped", "handsup_base"},
-    {"random@arrests", "idle_2_hands_up"},
+constexpr AnimCandidate dance_[] = {
+    {0xf4e4c4e0, 0x44e21c90}, // base, arms high
+    {0xff86cd53, 0xd1dd0d11}, // a_trans_stand_dance_hiphop_high_a
 };
-constexpr AnimCandidate aim[] = {
-    {"combat@aim_variations@1h@gang", "aim_variation_a"},
-    {"weapons@pistol@", "aim_med_loop"},
-    {"weapons@pistol_1h@gang", "aim_med_loop"},
+constexpr AnimCandidate groove_[] = {
+    {0xe84758e3, 0x44e21c90}, // base, 8 s
+    {0xd0fadf83, 0xc1dcf40b}, // a_trans_stand_dance_techno_low_a
 };
-constexpr AnimCandidate cower[] = {
-    {"amb@code_human_cower@male@base", "base"},
-    {"amb@code_human_cower@female@base", "base"},
-    {"amb@code_human_cower_stand@male@base", "base"},
+constexpr AnimCandidate handsup_[] = {
+    {0xe8506195, 0x44e21c90}, // base
 };
-constexpr AnimCandidate pushUps[] = {
-    {"amb@world_human_push_ups@male@base", "base"},
-    {"amb@world_human_push_ups@male@idle_a", "idle_a"},
+constexpr AnimCandidate ground_[] = {
+    {0xf788938c, 0x44e21c90}, // base, hands on the knee
+    {0xe99a8750, 0x44e21c90}, // base, one hand on the ground
+};
+constexpr AnimCandidate rail_[] = {
+    {0xfa3267f8, 0x44e21c90}, // base
 };
 
 constexpr AnimPreset presets[] = {
-    {"idle", "director.anim.idle", "Stand", true, idle, std::size(idle)},
-    {"arms", "director.anim.arms", "Arms crossed", true, armsCrossed, std::size(armsCrossed)},
-    {"talk", "director.anim.talk", "Talk", true, talk, std::size(talk)},
-    {"sit", "director.anim.sit", "Sit on a chair", true, sitChair, std::size(sitChair)},
-    {"ground", "director.anim.ground", "Sit on the ground", true, sitGround, std::size(sitGround)},
-    {"lean", "director.anim.lean", "Lean on a wall", true, lean, std::size(lean)},
-    {"smoke", "director.anim.smoke", "Smoke", true, smoke, std::size(smoke)},
-    {"phone", "director.anim.phone", "On the phone", true, phoneCall, std::size(phoneCall)},
-    {"text", "director.anim.text", "Read the phone", true, phoneText, std::size(phoneText)},
-    {"film", "director.anim.film", "Film with the phone", true, film, std::size(film)},
-    {"drink", "director.anim.drink", "Drink", true, drink, std::size(drink)},
-    {"dance", "director.anim.dance", "Dance", true, dance, std::size(dance)},
-    {"cheer", "director.anim.cheer", "Cheer", true, cheer, std::size(cheer)},
-    {"wave", "director.anim.wave", "Wave", false, wave, std::size(wave)},
-    {"handsup", "director.anim.handsup", "Hands up", true, handsUp, std::size(handsUp)},
-    {"aim", "director.anim.aim", "Aim", true, aim, std::size(aim)},
-    {"cower", "director.anim.cower", "Cower", true, cower, std::size(cower)},
-    {"pushups", "director.anim.pushups", "Push-ups", true, pushUps, std::size(pushUps)},
+    {"idle", "director.anim.idle", "Stand", true, idle_, std::size(idle_)},
+    {"arms", "director.anim.arms", "Arms crossed", true, arms_, std::size(arms_)},
+    {"hips", "director.anim.hips", "Hands on hips", true, hips_, std::size(hips_)},
+    {"talk", "director.anim.talk", "Talk", true, talk_, std::size(talk_)},
+    {"laugh", "director.anim.laugh", "Laugh", true, laugh_, std::size(laugh_)},
+    {"shrug", "director.anim.shrug", "Shrug", false, shrug_, std::size(shrug_)},
+    {"point", "director.anim.point", "Point", false, point_, std::size(point_)},
+    {"wave", "director.anim.wave", "Wave", false, wave_, std::size(wave_)},
+    {"cheer", "director.anim.cheer", "Cheer", true, cheer_, std::size(cheer_)},
+    {"phone", "director.anim.phone", "On the phone", true, phone_, std::size(phone_)},
+    {"text", "director.anim.text", "Read the phone", true, text_, std::size(text_)},
+    {"selfie", "director.anim.selfie", "Take a selfie", true, selfie_, std::size(selfie_)},
+    {"smoke", "director.anim.smoke", "Smoke", true, smoke_, std::size(smoke_)},
+    {"drink", "director.anim.drink", "Drink", true, drink_, std::size(drink_)},
+    {"dance", "director.anim.dance", "Dance", true, dance_, std::size(dance_)},
+    {"groove", "director.anim.groove", "Move to the music", true, groove_, std::size(groove_)},
+    {"handsup", "director.anim.handsup", "Hands up", true, handsup_, std::size(handsup_)},
+    {"ground", "director.anim.ground", "Sit on the ground", true, ground_, std::size(ground_)},
+    {"rail", "director.anim.rail", "Lean on a railing", true, rail_, std::size(rail_)},
 };
 
 std::string hex32(std::uint32_t v) {
@@ -299,7 +267,7 @@ void AnimCatalogue::tick() {
                 queue_.push_back(d);
         };
         for (const auto& p : presets)
-            for (std::size_t i = 0; i < p.candidateCount; ++i) enqueue(anim_hash(p.candidates[i].dict));
+            for (std::size_t i = 0; i < p.candidateCount; ++i) enqueue(p.candidates[i].dict);
         for (const auto& c : choices_)
             if (c.own) enqueue(c.dictHash);
         resolved_ = true;
@@ -369,13 +337,12 @@ void AnimCatalogue::resolve() {
         choice.dictHash = choice.clipHash = 0;
         for (std::size_t i = 0; i < preset->candidateCount; ++i) {
             const auto& c = preset->candidates[i];
-            const std::uint32_t dict = anim_hash(c.dict), clip = anim_hash(c.clip);
-            const auto a = look(dict, clip, choice.lengthSeconds);
+            const auto a = look(c.dict, c.clip, choice.lengthSeconds);
             if (a == AnimAvailability::missing) continue;
             choice.availability = a;
             if (a == AnimAvailability::available) {
-                choice.dictHash = dict;
-                choice.clipHash = clip;
+                choice.dictHash = c.dict;
+                choice.clipHash = c.clip;
             }
             break; // the best place first: wait for its answer
         }

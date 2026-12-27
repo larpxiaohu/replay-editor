@@ -54,7 +54,7 @@ inline Rgb gradeColor(Rgb rgb, Grade grade) {
         target = {.64f*rgb[0]+.22f*y+.12f, .62f*rgb[1]+.22f*y+.09f, .58f*rgb[2]+.22f*y+.08f};
         break;
     case Look::highContrast:
-        for (float& c : target) c = contrastCurve(c, 1.4f);
+        for (float& c : target) c = contrastCurve(c, 1.3f); // 1.4 left .05 only .02
         break;
     case Look::sepia:
         target = {.393f*rgb[0]+.769f*rgb[1]+.189f*rgb[2],

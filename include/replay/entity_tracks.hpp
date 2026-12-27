@@ -371,6 +371,13 @@ public:
     bool decode_block(std::size_t block_index, std::vector<TimedFrame>& out) const;
     // Instant random-access sample with root/bone interpolation. Seek equals play bit-for-bit.
     bool sample_at(std::uint64_t time_us, Frame& out, bool* discontinuity = nullptr) const;
+    // Decodes the block of this moment, unless it is there already, for those who read it next.
+    // Ten to sixty milliseconds in a full street: for a worker, so that Present need not.
+    void prefetch(std::uint64_t time_us) const;
+    // Lets go of what is decoded, up to a few hundred megabytes. It is made again when it is needed.
+    void forget_decoded() const;
+    // Whether everything within `reach_us` of this moment is decoded and there.
+    bool ready(std::uint64_t time_us, std::uint64_t reach_us = 0) const;
     // The recorded frames around a time, unblended: `mix` runs from `before` to `after`.
     // Much cheaper than sample_at for one actor. The frames live as long as `keep` does.
     struct Around {

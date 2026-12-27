@@ -112,7 +112,7 @@ float3 gradeColor(float3 rgb) {
     else if (look == 2) t = float3(rgb.r*.90, rgb.g, rgb.b*1.06 + lit*.02);
     else if (look == 3) t = contrastCurve(y, 1.2);
     else if (look == 4) t = rgb*float3(.64, .62, .58) + .22*y + float3(.12, .09, .08);
-    else if (look == 5) t = contrastCurve(rgb, 1.4);
+    else if (look == 5) t = contrastCurve(rgb, 1.3);
     else if (look == 6) t = float3(dot(rgb, float3(.393, .769, .189)), dot(rgb, float3(.349, .686, .168)),
                                    dot(rgb, float3(.272, .534, .131)));
     else if (look == 7) t = rgb*.45 + contrastCurve(y, 1.35)*.55;

@@ -355,7 +355,7 @@ HRESULT Overlay::present(const Frame& f, const Ui& ui, bool exact) {
     try {
         ui.paint(ui.user);
     } catch (...) {
-        safety::disable();
+        safety::disable_by_exception();
         s.painting = false;
         ImGui::EndFrame();
         return E_FAIL;

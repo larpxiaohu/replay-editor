@@ -532,6 +532,9 @@ struct Session::Impl {
             if (failed.count(candidate)) continue;
             if (!encoderWorks(candidate, width, height)) { failed.insert(candidate); continue; }
             active = candidate;
+            // The same format on the maker's card that is in this PC is what was asked for.
+            const bool sameFormat = isHardwareCodec(s.codec) && isHardwareCodec(active) && int(s.codec) % 3 == int(active) % 3;
+            if (sameFormat) return;
             if (failed.count(s.codec))
                 state.note = std::string("This PC could not encode with ") + spoken(s.codec) + ". The film was made with " +
                     spoken(active) + ".";

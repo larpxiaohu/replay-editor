@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Pass an absolute ffmpeg.exe path. An explicit output path keeps the result.
 #include "../include/replay/export.hpp"
+#include "../include/replay/fault_guard.hpp"
 #include "../src/controller/export_worker.hpp"
 #include "../src/overlay/composition.h"
 #include "../src/overlay/pipelines.h"
@@ -70,7 +71,8 @@ int wmain(int argc, wchar_t** argv) try {
     auto handle=rtv->GetCPUDescriptorHandleForHeapStart();
     device->CreateRenderTargetView(surface.Get(),nullptr,handle);
     Settings settings;
-    const bool cancelStall = std::wstring(argv[1]) == L"--cancel-stall";
+    const bool slowCard = std::wstring(argv[1]) == L"--slow-card-stall";
+    const bool cancelStall = slowCard || std::wstring(argv[1]) == L"--cancel-stall";
     const bool timeoutStall = std::wstring(argv[1]) == L"--timeout-stall";
     const bool stall = cancelStall || timeoutStall;
     settings.ffmpeg = stall ? std::filesystem::absolute(argv[0]) : std::filesystem::path(argv[1]);
@@ -149,7 +151,19 @@ int wmain(int argc, wchar_t** argv) try {
         check(SUCCEEDED(list->Close()),"Close worker list");
         ID3D12CommandList* commands[]{list.Get()};
         q->ExecuteCommandLists(1,commands);
+        // A card that takes seven seconds for one picture costs the film seven seconds, not the editor.
+        ComPtr<ID3D12Fence> blocker;
+        std::thread late;
+        if (slowCard) {
+            check(SUCCEEDED(device->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&blocker))) &&
+                  SUCCEEDED(q->Wait(blocker.Get(),1)), "Queue wait");
+            late = std::thread([&] { std::this_thread::sleep_for(std::chrono::seconds(7)); blocker->Signal(1); });
+        }
         worker.submitted(present.frame,q.Get());
+        if (slowCard) {
+            late.join();
+            check(!replay::safety::disabled.load(), "A slow card must not stop the editor");
+        }
         const auto work = L".replay-export-" + std::to_wstring(GetCurrentProcessId()) + L"-0";
         const auto staging = settings.output.parent_path() / work;
         check(waitUntil([&]{return std::filesystem::exists(staging / L"reader-stalled");}),

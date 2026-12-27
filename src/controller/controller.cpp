@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cctype>
 #include <cstring>
+#include <cwchar>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
@@ -23,6 +24,7 @@
 #include "replay/audio_host.hpp"
 #include "imgui.h"
 #include "replay_editor/i18n.hpp"
+#include "replay_editor/first_run.hpp"
 #include "replay/export_progress.hpp"
 #include <utility>
 
@@ -243,6 +245,17 @@ struct Controller::PreviewTexture {
     }
 };
 
+std::wstring film_name(const ui::Snapshot& model) {
+    std::wstring name;
+    for (const auto& project : model.projects)
+        if (project.id == model.activeProject) name = std::filesystem::u8path(project.name).native();
+    for (auto& letter : name)
+        if (letter < 32 || std::wcschr(L"<>:\"/\\|?*", letter)) letter = L'_';
+    if (name.size() > 60) name.resize(name[59] >= 0xD800 && name[59] < 0xDC00 ? 59 : 60); // never half a letter
+    while (!name.empty() && name.back() == L' ') name.pop_back();
+    return name.empty() ? L"Project" : name;
+}
+
 std::optional<ExportPlan> Modules::export_plan(const ui::Command& command, ui::Snapshot& model) {
     ExportPlan plan;
     plan.preset = model.exportPreset;
@@ -278,7 +291,7 @@ std::optional<ExportPlan> Modules::export_plan(const ui::Command& command, ui::S
         if (command.action == Action::exportProject && !model.segments.empty()) {
             for (size_t i = 0; i < model.segments.size() && i < source->cutStarts_us.size(); ++i)
                 settings.chapters.push_back({source->cutStarts_us[i] / 1000, model.segments[i].name.empty()
-                    ? ("Clip " + std::to_string(i + 1)) : model.segments[i].name});
+                    ? ("Clip " + std::to_string(i + 1)) : replay_editor::first_run::clip_title(model.segments[i].name)});
         } else if (!model.markers.empty()) {
             const double trimIn = std::max(0.0, model.trimStartSeconds);
             const double trimEnd = model.trimEndSeconds > trimIn ? model.trimEndSeconds : 1e9;
@@ -293,7 +306,7 @@ std::optional<ExportPlan> Modules::export_plan(const ui::Command& command, ui::S
         }
     }
     settings.output = exporting::exportFile(source->outputDirectory,
-        command.action == Action::exportProject ? L"Project" : L"Clip", settings.codec);
+        command.action == Action::exportProject ? film_name(model) : L"Clip", settings.codec);
     plan.clock = std::move(source->clock);
     plan.composition = std::move(source->composition);
     plan.incoming = std::move(source->incoming);
@@ -374,9 +387,11 @@ bool Controller::release_after_fault() noexcept {
         sceneActive_.store(false);
         directorActive_.store(false);
         safety::attempt([&] {
-            constexpr char text[] = "ReplayEditor stopped after an internal fault. The game was given back. "
-                                    "Restart the game to use the editor again.";
-            if (hostLog_) hostLog_(text, sizeof(text) - 1);
+            char text[320]{};
+            const int size = std::snprintf(text, sizeof(text),
+                "ReplayEditor stopped after an internal fault. The game was given back. "
+                "Restart the game to use the editor again. Cause: %s.", safety::cause);
+            if (hostLog_ && size > 0) hostLog_(text, std::min<size_t>(size, sizeof(text) - 1));
         });
     }
     if (!frozenEpoch_.load()) return true;
@@ -578,6 +593,8 @@ bool Controller::attach(const XiaohuModApi& api) {
     }
     picturePass_ = reinterpret_cast<XiaohuPicturePassV1>(
         GetProcAddress(GetModuleHandleW(nullptr), "xiaohu_picture_pass_v1"));
+    if (!frozenStep_) frozenStep_ = reinterpret_cast<XiaohuFrozenStep>(
+        GetProcAddress(GetModuleHandleW(nullptr), "xiaohu_frozen_step_v1"));
     refresh_host_apis(/*allowInlineSubscribe=*/true);
     auto* v3 = discoverApi_ ? reinterpret_cast<const XiaohuModApiV3*>(discoverApi_(3)) : nullptr;
     const XiaohuModApiV3* effectiveV3 = nullptr;
@@ -792,6 +809,7 @@ bool Controller::export_selection(const ui::Command& command) {
     const bool project = command.action == Action::exportProject && command.project &&
         command.project == model_.activeProject && !model_.segments.empty();
     if (project && !export_epoch_ && session_ && exporter_ && editing_ && !project_media_ready(command)) return true;
+    resumeNative_.store(false); // the window may have been closed while the clips were read
     const bool started = start_export(command);
     // It went in for the film only, so it comes out again with it.
     if (into3d) {
@@ -883,8 +901,16 @@ const ui::CameraPath* Controller::cameraPath() {
     const auto kept = cameraPath_.path().view;
     const auto track = scene ? sceneTrack_ : nullptr;
     SceneTrackResolver resolver(track.get(), recorded, &cameraPathTargets_);
+    // A key that rides on somebody looks around its moment, as far as it is smoothed.
+    const bool rides = track && CameraPathBuilder::rides(model_.markers);
+    const double reach = CameraPathBuilder::reach(model_.markers);
     const auto* path = cameraPath_.update(scene ? model_.markers : frozenMarkers_, model_.splineDefaults, track.get(),
-        [&](double seconds) { return scene ? resolver.scene(seconds) : replay_editor::markers::Scene{}; });
+        [&](double seconds) { return rides ? resolver.scene(seconds) : replay_editor::markers::Scene{}; },
+        [&](double seconds) {
+            if (!rides || !editing_ || track->ready(uint64_t(std::max(0., seconds) * 1e6), uint64_t(reach * 1e6))) return true;
+            editing_->read_scene(seconds, reach);
+            return false;
+        });
     if (!path) return nullptr;
     cameraPath_.path().view = kept;
     cameraPath_.path().playheadSeconds = scene ? model_.playheadSeconds : frozenPreviewTime_.load();
@@ -1035,10 +1061,10 @@ bool Controller::try_subscribe_scene_capture(const XiaohuModApiV4* v4) noexcept 
     if (sceneCaptureRegistered_.load(std::memory_order_acquire))
         return true;
     scene_capture_consumer.store(this, std::memory_order_release);
-    // Bounded per recording-cost envelope: 30 Hz; request all 32 rigs when host
-    // supports crowds/props (32 pose slots) so player + nearby peds + nearby vehicles get skeletons.
+    // Bounded per recording-cost envelope: 30 Hz; ask for all 48 rigs when the host
+    // supports crowds/props (48 pose slots, an older one gives its 32) so player + nearby peds + nearby vehicles get skeletons.
     const uint32_t maxPoseEntities =
-        (v4->scene_capabilities & XIAOHU_SCENE_CROWDS_AND_PROPS) ? 32u : 9u;
+        (v4->scene_capabilities & XIAOHU_SCENE_CROWDS_AND_PROPS) ? 48u : 9u;
     if (v4->on_scene_capture(&scene_capture_trampoline, 30, maxPoseEntities)) {
         sceneCaptureRegistered_.store(true, std::memory_order_release);
         return true;
@@ -1181,7 +1207,7 @@ overlay::Ui Controller::prepare(const XiaohuPresent& p, DXGI_COLOR_SPACE_TYPE& c
         release_freeze();
     }
     if (sceneActive_.load() && (!current || current != sceneEpoch_.load())) {
-        exit_scene_replay();
+        scene_lost("3D Replay lease lost; falling back to picture playback.");
     }
     if (directorActive_.load() && (!current || current != directorEpoch_.load())) {
         director_teardown();
@@ -1247,6 +1273,13 @@ overlay::Ui Controller::prepare(const XiaohuPresent& p, DXGI_COLOR_SPACE_TYPE& c
         sceneWanted_.store(false);
         SubmitThreadpoolWork(scene_capture_work_);
     }
+    // Back in the game with a clip still open in the closed editor: what was decoded of it goes.
+    if (visible_ || sceneActive_.load() || model_.playing || export_epoch_) clipUnusedSince_ = 0;
+    else if (!clipUnusedSince_) clipUnusedSince_ = now_;
+    else if (clipUnusedSince_ != UINT64_MAX && now_ - clipUnusedSince_ > 2000000) {
+        clipUnusedSince_ = UINT64_MAX;
+        if (editing_) editing_->forget_scene();
+    }
     if (hostLog_ && modules_->recording_news()) {
         char cost[96];
         std::snprintf(cost, sizeof(cost), " present_us_mean=%.1f present_us_most=%.0f",
@@ -1285,7 +1318,10 @@ overlay::Ui Controller::prepare(const XiaohuPresent& p, DXGI_COLOR_SPACE_TYPE& c
     }
     model_.canRecord = session_ && source;
     model_.canSaveBuffer = model_.canRecord && activeSettings_.bufferSeconds > 0;
-    if (recorder_ && source) {
+    // While a clip stands around the player the street is empty and they are hidden. The replay
+    // buffer keeps what was played before instead of that.
+    const bool standsInClip = sceneActive_.load() && !(recorder_ && recorder_->manual_active());
+    if (recorder_ && source && !standsInClip) {
         LARGE_INTEGER began, ended, rate;
         QueryPerformanceCounter(&began);
         const auto result = recorder_->tick(now_, *source);
@@ -1316,6 +1352,7 @@ overlay::Ui Controller::prepare(const XiaohuPresent& p, DXGI_COLOR_SPACE_TYPE& c
     update_first_use(previousSession);
     poll_frozen_shortcuts();
     poll_scene_shortcuts();
+    poll_director_shortcuts();
     const auto dropped = hotkeys_.dispatch(model_, *this);
     dispatching_.clear();
     dispatching_.swap(edits_);
@@ -1327,6 +1364,13 @@ overlay::Ui Controller::prepare(const XiaohuPresent& p, DXGI_COLOR_SPACE_TYPE& c
             edits_.insert(edits_.begin(), std::make_move_iterator(it),
                           std::make_move_iterator(dispatching_.end()));
             break;
+        }
+        // On the film page the key for Play plays the film, not the one clip that lies open.
+        if (cmd.action == Action::togglePlayback && !cmd.value && !cmd.project && visible_ && model_.activeProject && editor_.onFilmPage()) {
+            const bool plays = model_.film.playing || model_.playing;
+            cmd.action = plays ? Action::stopFilm : Action::playFilm;
+            cmd.project = model_.activeProject;
+            cmd.value = plays || model_.film.seconds >= model_.film.length - .05 ? 0 : model_.film.seconds;
         }
         switch (cmd.action) {
         case Action::toggleEditor:
@@ -1342,13 +1386,20 @@ overlay::Ui Controller::prepare(const XiaohuPresent& p, DXGI_COLOR_SPACE_TYPE& c
         case Action::toggleFreecam:
         {
             const bool was = generation_.load() != 0;
+            const bool frozen = frozenEpoch_.load() && !sceneActive_.load() && !directorActive_.load();
             // A clip that plays on would hold the camera it is flown with.
             if (!was && !sceneActive_.load() && model_.playing && model_.activeClip)
                 edit_now({Action::togglePlayback, 0, 0, -1.}, editsCurrent);
             toggle_freeze();
             if (!was && !visible_ && !generation_.load()) say(model_.status);
             // Behind the open window neither mouse nor pad would steer it.
-            if (!was && visible_ && generation_.load()) { directorWindowBack_ = directorActive_.load() || sceneActive_.load(); visible(false); hint_way_back(); }
+            if (!was && visible_ && generation_.load()) {
+                directorWindowBack_ = directorActive_.load() || sceneActive_.load();
+                visible(false);
+                if (directorWindowBack_) hint_way_back(); // a Frozen Shot has its keys in the picture
+            }
+            // "Back to the game" in the window of the Frozen Shot: not into the editor behind it.
+            if (was && frozen && visible_ && !generation_.load()) visible(false);
             break;
         }
         case Action::hideUi:
@@ -1361,11 +1412,13 @@ overlay::Ui Controller::prepare(const XiaohuPresent& p, DXGI_COLOR_SPACE_TYPE& c
         case Action::closeEditor: leave_editor(true); break;
         case Action::toggleRecording: {
             const bool was = model_.recording;
+            if (!was && filmOn_) stop_film(false);
             const bool ok = record(false);
             if (ok && was) { saving_ = true; savingUntil_ = now_ + 60000000; }
-            // They want to play now, not look at a menu.
-            if (ok && !was && visible_) leave_editor(true);
-            else if (ok && !was && !sceneActive_.load() && model_.playing && model_.activeClip)
+            // They want to play now, not look at a menu. Nor is there anything to record while a
+            // clip stands around them: its people are left out, and the live ones are hidden.
+            if (ok && !was && (visible_ || sceneActive_.load())) leave_editor(true);
+            else if (ok && !was && model_.activeClip)
                 edit_now({Action::togglePlayback, 0, 0, -1.}, editsCurrent); // it would hold the camera of what is recorded
             if (!ok && !visible_) say(model_.status);
             break;
@@ -1428,7 +1481,11 @@ overlay::Ui Controller::prepare(const XiaohuPresent& p, DXGI_COLOR_SPACE_TYPE& c
             break;
         case Action::enterSceneReplay: enter_scene_replay(); break;
         case Action::playFilm: play_film(cmd.value); editsCurrent = false; break;
-        case Action::stopFilm: stop_film(true); editsCurrent = false; break;
+        case Action::stopFilm:
+            if (!filmOn_ && model_.playing) edit_now({Action::togglePlayback, 0, 0, -1.}, editsCurrent); // one clip of it plays
+            stop_film(true);
+            editsCurrent = false;
+            break;
         case Action::exitSceneReplay: exit_scene_replay(); break;
         case Action::exportSceneClip: export_scene_clip(); break;
         case Action::setSceneTarget:
@@ -1564,7 +1621,7 @@ overlay::Ui Controller::prepare(const XiaohuPresent& p, DXGI_COLOR_SPACE_TYPE& c
         }
         note_staged(std::move(staged));
     }
-    if (pictures_) pictures_->record(session_ && (modules_->picture_recording() || (recorder_ && recorder_->active())), p, color);
+    if (pictures_) pictures_->record(session_ && !standsInClip && (modules_->picture_recording() || (recorder_ && recorder_->active())), p, color);
     if (session_ && epoch_() == session_) modules_->capture_scene(p);
     continue_waiting_export();
     if (export_epoch_) {
@@ -1610,6 +1667,11 @@ overlay::Ui Controller::prepare(const XiaohuPresent& p, DXGI_COLOR_SPACE_TYPE& c
                         if (segSwitched) {
                             sceneHost_->reset_interactive();
                             sceneHost_->set_prop_motion(nextSeg->sceneTrack->prop_motion());
+                            // The clip before keeps its recording, for it may come once more, but
+                            // not what was decoded of it: twenty clips of a street are gigabytes.
+                            if (sjob->activeSegIdx < sjob->segments.size())
+                                if (const auto& over = sjob->segments[sjob->activeSegIdx].sceneTrack; over && over != nextSeg->sceneTrack)
+                                    over->forget_decoded();
                             sjob->activeSegIdx = nextSegIdx;
                             std::lock_guard lock(sceneCameraMutex_);
                             sjob->lastValidPose.reset(); // Belongs to the clip before.
@@ -1666,7 +1728,7 @@ overlay::Ui Controller::prepare(const XiaohuPresent& p, DXGI_COLOR_SPACE_TYPE& c
                 std::optional<uint64_t> index;
                 if (lock) {
                     const auto& rendered=frozenViews_[p.frame % frozenViews_.size()];
-                    if (rendered.frame==p.frame && rendered.job.lock()==job) index=rendered.index;
+                    if (rendered.frame==p.frame && rendered.job.lock()==job && !rendered.moving) index=rendered.index;
                     lock.unlock();
                 }
                 if (index && job->settlingIndex!=*index) {
@@ -1762,7 +1824,7 @@ overlay::Ui Controller::prepare(const XiaohuPresent& p, DXGI_COLOR_SPACE_TYPE& c
                 break;
             case exporting::Phase::Failed:
                 model_.status = progress.detail;
-                if (!visible_) say(model_.status);
+                say(model_.status); // with the editor open, too: the page shows it below its fold
                 model_.finishedExport = progress.file.u8string();
                 if (editing_) editing_->request_scan();
                 log_host("ReplayEditor export failed: " + progress.detail);
@@ -1848,7 +1910,11 @@ overlay::Ui Controller::prepare(const XiaohuPresent& p, DXGI_COLOR_SPACE_TYPE& c
     model_.exporting = export_epoch_ != 0;
     // The line at the bottom belongs to the editor and to flying in a clip.
     // Standing in a clip without the window, it says how to get back; not over a clip that plays.
-    const bool showNow = visible_ || export_epoch_ || !filmOn_ && (sceneActive_.load() && (sceneFreecam_.load() || !model_.playing));
+    // The same in a Director's scene, which holds the player and the saves just as fast.
+    // Over a Frozen Shot its own window says how to go on.
+    nowLine_ = (visible_ && !model_.frozen.active) || export_epoch_ || (!filmOn_ && sceneActive_.load() && (sceneFreecam_.load() || !model_.playing)) ||
+        directorActive_.load();
+    const bool showNow = nowLine_;
     const bool showToast = now_ < toastUntil_;
     model_.toast = showToast ? toast_ : std::string{};
     if (!visible_ && !showFrozenUi && !showCaptureHud && !showNow && !showToast && !shows_camera_path()) return {};
@@ -1863,16 +1929,18 @@ overlay::Ui Controller::prepare(const XiaohuPresent& p, DXGI_COLOR_SPACE_TYPE& c
                                         self.now_ < self.bufferSavedUntil_, self,
                                         self.now_ < self.stillSavedUntil_, self.model_.recordingSeconds);
         }
-        if (self.model_.frozen.active && !self.visible_ && !self.export_epoch_)
-            self.editor_.drawFrozenShotHud(self.model_, self);
-        if (self.visible_) {
+        // While the clock stands the editor's key opens the window of the Frozen Shot, with a
+        // pointer and for the pad. In flight both of them move the camera.
+        const bool frozen = self.model_.frozen.active;
+        if (frozen && !self.export_epoch_)
+            self.editor_.drawFrozenShotHud(self.model_, self, self.visible_);
+        if (self.visible_ && !frozen) {
             self.model_.moviePreviewTexture = self.previewTexture_
                 ? self.previewTexture_->bind(self.overlay_.renderer(), self.model_.activeMovie != 0 && self.model_.moviePreview != nullptr)
                 : 0;
             self.editor_.draw(self.model_, self);
         }
-        if (self.visible_ || self.export_epoch_ ||
-            (!self.filmOn_ && self.sceneActive_.load() && (self.sceneFreecam_.load() || !self.model_.playing)))
+        if (self.nowLine_)
             self.editor_.drawNowLine(self.model_, self, self.visible_);
         self.editor_.drawToast(self.model_.toast);
         if (self.export_epoch_ && self.export_progress_) {
@@ -1883,17 +1951,30 @@ overlay::Ui Controller::prepare(const XiaohuPresent& p, DXGI_COLOR_SPACE_TYPE& c
             words.elapsed = self.label("export.progress.elapsed", words.elapsed);
             words.left = self.label("export.progress.left", words.left);
             words.encoder = self.label("export.progress.encoder", words.encoder);
+            // Without the editor's window there is no pointer for a button: name the key.
+            std::string hint;
+            if (!self.visible_) {
+                hint = replay_editor::first_run::fill("{open}: ",
+                    self.model_.padInUse ? replay_editor::first_run::Device::pad : replay_editor::first_run::Device::keyboard,
+                    self.activeSettings_.bindings) +
+                    self.label("help.fly.editor", "Back to the editor");
+                words.instead = hint.c_str();
+            }
             const std::string title = std::string(self.label("export.progress.title", "Export progress")) + "###Export progress";
             // In the upper middle, clear of the bar and of the time line; as high as its lines need.
             const auto* view = ImGui::GetMainViewport();
             const float wide = std::min(ImGui::GetFontSize() * 28, view->WorkSize.x - 32.f);
             ImGui::SetNextWindowPos({view->WorkPos.x + (view->WorkSize.x - wide) * .5f, view->WorkPos.y + view->WorkSize.y * .3f}, ImGuiCond_FirstUseEver);
             ImGui::SetNextWindowSize({wide, 0}, ImGuiCond_Always);
-            if (ImGui::Begin(title.c_str(), nullptr, replay_editor::ui::xh::bare)) {
+            // It must not take the pad away from the page: its only button throws the film away.
+            // Over a Frozen Shot there is no page, and the pad has to reach it.
+            if (frozen && self.visible_ && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) ImGui::SetNextWindowFocus();
+            if (ImGui::Begin(title.c_str(), nullptr, replay_editor::ui::xh::bare | ImGuiWindowFlags_NoFocusOnAppearing)) {
                 replay_editor::ui::xh::shell();
                 replay_editor::ui::xh::title_band("Replay", false);
                 replay_editor::ui::xh::heading(self.label("export.progress.title", "Export progress"));
-                if (exporting::drawProgress(*self.export_progress_, words)) self.exporter_->cancel();
+                const bool pressed = exporting::drawProgress(*self.export_progress_, words);
+                if (replay_editor::ui::EditorUi::stopExport(self, true, pressed)) self.exporter_->cancel();
             }
             ImGui::End();
         }

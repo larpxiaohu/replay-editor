@@ -22,8 +22,8 @@ struct SceneTrack::BlockCache {
         std::uint64_t used{};
     };
     std::mutex mutex;
-    // Playback needs up to two; a camera that looks ahead or draws its path reads others beside them.
-    std::array<Entry, 4> slots{};
+    // Playback needs two, that of now and the next; the line of a camera's path up to three others.
+    std::array<Entry, 5> slots{};
     std::uint64_t clock{0};
     // Both come from one pass over the whole clip; that pass must never run on Present.
     std::shared_ptr<const PropMotionMap> prop_motion;
@@ -2937,6 +2937,38 @@ bool SceneTrack::sample_at(std::uint64_t time_us, Frame& out, bool* discontinuit
     const std::uint64_t dt = next.time_us - prev.time_us;
     const float alpha = static_cast<float>(double(time_us - prev.time_us) / double(dt));
     return interpolate_frames(prev.frame, next.frame, alpha, dt, out, discontinuity);
+}
+
+void SceneTrack::prefetch(std::uint64_t time_us) const {
+    if (empty() || !cache_) return;
+    const auto it = std::upper_bound(blocks_.begin(), blocks_.end(), time_us,
+        [](std::uint64_t t, const BlockEntry& b) { return t < b.start_time_us; });
+    std::shared_ptr<const std::vector<TimedFrame>> ignored;
+    (void)get_block_cached(it == blocks_.begin() ? 0 : static_cast<std::size_t>(it - blocks_.begin() - 1), ignored);
+}
+
+void SceneTrack::forget_decoded() const {
+    if (!cache_) return;
+    decltype(cache_->slots) gone; // freed outside the lock
+    std::lock_guard lock(cache_->mutex);
+    gone.swap(cache_->slots);
+}
+
+bool SceneTrack::ready(std::uint64_t time_us, std::uint64_t reach_us) const {
+    if (empty() || !cache_) return true;
+    // Between the last sample of a block and the next one both are needed.
+    constexpr std::uint64_t seam_us = max_interp_gap_us;
+    const auto block = [&](std::uint64_t t) {
+        const auto it = std::upper_bound(blocks_.begin(), blocks_.end(), t,
+            [](std::uint64_t v, const BlockEntry& b) { return v < b.start_time_us; });
+        return it == blocks_.begin() ? std::size_t(0) : static_cast<std::size_t>(it - blocks_.begin() - 1);
+    };
+    const auto first = block(time_us > reach_us ? time_us - reach_us : 0), last = block(time_us + reach_us + seam_us);
+    std::lock_guard lock(cache_->mutex);
+    for (auto b = first; b <= last; ++b)
+        if (std::none_of(cache_->slots.begin(), cache_->slots.end(),
+                         [&](const auto& s) { return s.block_index == b && s.frames; })) return false;
+    return true;
 }
 
 bool SceneTrack::frames_around(std::uint64_t time_us, Around& out) const {

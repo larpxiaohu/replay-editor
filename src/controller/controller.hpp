@@ -119,6 +119,9 @@ std::unique_ptr<Modules> make_modules();
 
 class EditingService;
 std::filesystem::path default_edit_root();
+// What the files of a project's films begin with: its name, as far as Windows allows it.
+std::wstring film_name(const ui::Snapshot&);
+
 class Controller final : private ui::Services {
 public:
     Controller(std::unique_ptr<Modules>, LocalRecordingEpoch, std::filesystem::path root={});
@@ -176,6 +179,7 @@ private:
     bool enter_scene_replay();
     bool exit_scene_replay();
     bool step_scene_replay(double seconds, bool forceCut);
+    void scene_lost(const std::string& why);
     bool export_scene_clip();
     bool export_mixed_project();
     bool focus_scene_actor(ui::Id actorId, double playheadSeconds);
@@ -210,6 +214,9 @@ private:
     void poll_scene_shortcuts();
     bool fly_camera();
     void hint_way_back();                      // which key brings the window back
+    void poll_director_shortcuts();            // while flying in the Director's scene
+    bool directorPlacePrev_{}, directorPadPrimed_{}, directorViewAlone_{};
+    uint32_t directorPadPrev_{};
     void leave_editor(bool toTheGame);
     void set_scene_key();
     void jump_scene(double seconds);
@@ -235,7 +242,7 @@ private:
     bool follow_film_clip();
     void prepare_next_clip();
     bool run_film_step(const CameraTestCommand&, std::string& detail);
-    bool filmOn_{}, filmEntered_{}, filmFlat_{}, filmReleased_{}, filmSeen_{}, filmHadScene_{}, filmHeld_{};
+    bool filmOn_{}, filmEntered_{}, filmFlies_{}, filmFlat_{}, filmReleased_{}, filmSeen_{}, filmHadScene_{}, filmHeld_{};
     uint64_t filmAsked_{}, filmWaitSince_{};
     uint32_t filmPlayed_{};
     ui::Id filmSegment_{}, sceneSegmentId_{}, preparedAfter_{};
@@ -303,6 +310,13 @@ private:
         double start{}, secondsPerFrame{};
         std::atomic<uint64_t> index{0};
         uint64_t generation{};
+        // The world goes on by one step with each new picture ("World speed"). All of it but the
+        // speed is the view thread's own.
+        float worldSpeed{};       // 0: it stands
+        uint64_t steppedIndex{0}; // the first picture shows the moment as it was frozen
+        double worldGone{};       // seconds of the world so far
+        bool stepWaits{};
+        unsigned viewsSince{UINT_MAX};
         // Pictures already seen at the place of this index, as in SceneExport.
         uint64_t settlingIndex{UINT64_MAX};
         unsigned settled{};
@@ -372,6 +386,7 @@ private:
     static HostSerial resolve_shown_serial() noexcept;
     std::atomic<bool> resumeNative_{false};
     bool frozen_view(uint64_t frame, XiaohuViewPose&);
+    bool world_stands_at(FrozenExport& job, uint64_t index);
     bool recent_view() const;
     bool release_freeze();
     void toggle_freeze();
@@ -384,6 +399,7 @@ private:
     void frozen_remove_marker();
     void frozen_clear_markers();
     void frozen_set_duration(double seconds);
+    void frozen_set_world_speed(double speed);
     void frozen_toggle_preview();
     void frozen_scrub_preview(double seconds);
     void publish_frozen_dolly_path();
@@ -413,7 +429,7 @@ private:
     bool lastScriptClipHasThumb_{};
     uint64_t lastScriptClipThumbHash_{};
     bool scriptWaitingExport_{};
-    uint64_t scriptWaitStartMs_{}, scriptWaitStartFrame_{}, scriptDelayFrames_{};
+    uint64_t scriptWaitStartMs_{}, scriptWaitStartFrame_{}, scriptWaitMade_{}, scriptDelayFrames_{};
     bool scriptWaitingScene_{};
     CameraTestCommand::Kind scriptSceneWaitKind_{};
     uint64_t scriptSceneWaitStartMs_{}, scriptSceneWaitStartFrame_{};
@@ -446,7 +462,7 @@ private:
     std::atomic<bool> sceneCaptureWorkQueued_{false};
     // While nobody needs the scene the host is told to stop gathering it.
     std::atomic<bool> sceneWanted_{true};
-    uint64_t sceneUnwantedSince_ = 0;
+    uint64_t sceneUnwantedSince_ = 0, clipUnusedSince_ = 0; // the second UINT64_MAX: dealt with
     bool directorSeen_ = false;
     // What recording takes from this thread, in microseconds, for the log.
     double recordUsTotal_ = 0, recordUsMost_ = 0;
@@ -541,6 +557,8 @@ private:
     std::vector<ui::Marker> frozenMarkers_;
     ui::Id nextFrozenMarkerId_{};
     double frozenDurationSeconds_{4.0};
+    float frozenWorldSpeed_{}; // only while the film is made; 0 again with every freeze
+    XiaohuFrozenStep frozenStep_{};
     bool frozenBannerVisible_{true};
     bool frozen_ui_hovered_{false};
     bool prevKeyM_{false}, prevKeyP_{false}, prevKeyH_{false};
@@ -556,6 +574,7 @@ private:
     struct RenderedView {
         std::weak_ptr<FrozenExport> job;
         uint64_t frame{}, index{};
+        bool moving{}; // the world is not yet, or only just, where this picture wants it
     };
     std::array<RenderedView,64> frozenViews_{};
     ui::EditorUi editor_;
@@ -569,6 +588,7 @@ private:
     std::atomic<uint64_t> editingEpoch_{};
     std::atomic<bool> ready_{false};
     std::vector<ui::Command> edits_, dispatching_;
+    bool nowLine_ = false; // the line that says how to go on is drawn in this picture
     bool visible_ = false, help_ = false, wants_text_ = false, drawn_ = false;
     uint64_t now_ = 0, session_ = 0, bufferSavedUntil_ = 0, stillSavedUntil_ = 0;
 };

@@ -559,6 +559,7 @@ int main(int argc, char** argv) {
         key(VK_CONTROL, true); press(VK_F2); key(VK_CONTROL, false);
         frame();
         assert(!paused && !key('X',true) && !key('X',false));
+        c.submit({ui::Action::seek}); // The closed window gave the camera back; playback asks for it.
     }
     modules->playing = true;
     for (double time : {1.,7.}) {

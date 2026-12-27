@@ -66,6 +66,8 @@ struct CameraTestCommand {
         look,
         dolly_add,
         dolly_export,
+        dolly_world,
+        dolly_length,
         scene_enter,
         scene_seek,
         scene_play,
@@ -146,7 +148,9 @@ inline bool camera_script_needs_v3(const std::vector<CameraTestCommand>& command
             cmd.kind == CameraTestCommand::off ||
             cmd.kind == CameraTestCommand::look ||
             cmd.kind == CameraTestCommand::dolly_add ||
-            cmd.kind == CameraTestCommand::dolly_export)
+            cmd.kind == CameraTestCommand::dolly_export ||
+            cmd.kind == CameraTestCommand::dolly_world ||
+            cmd.kind == CameraTestCommand::dolly_length)
             return true;
     }
     return false;
@@ -199,6 +203,8 @@ inline const char* camera_script_verb(CameraTestCommand::Kind kind) {
     case CameraTestCommand::look: return "look";
     case CameraTestCommand::dolly_add: return "dolly add";
     case CameraTestCommand::dolly_export: return "dolly export";
+    case CameraTestCommand::dolly_world: return "dolly world";
+    case CameraTestCommand::dolly_length: return "dolly length";
     case CameraTestCommand::scene_enter: return "scene enter";
     case CameraTestCommand::scene_seek: return "scene seek";
     case CameraTestCommand::scene_play: return "scene play";
@@ -295,6 +301,8 @@ inline const char* camera_script_test_tag(CameraTestCommand::Kind kind) {
     case CameraTestCommand::look: return "look";
     case CameraTestCommand::dolly_add: return "dolly_add";
     case CameraTestCommand::dolly_export: return "dolly_export";
+    case CameraTestCommand::dolly_world: return "dolly_world";
+    case CameraTestCommand::dolly_length: return "dolly_length";
     case CameraTestCommand::scene_enter: return "scene_enter";
     case CameraTestCommand::scene_seek: return "scene_seek";
     case CameraTestCommand::scene_play: return "scene_play";
@@ -881,6 +889,11 @@ inline std::optional<std::vector<CameraTestCommand>> parse_camera_script(const s
             if (!(in >> state)) return {};
             if (state=="add") cmd.kind = CameraTestCommand::dolly_add;
             else if (state=="export") cmd.kind = CameraTestCommand::dolly_export;
+            else if (state=="world" || state=="length") {
+                // Percent of the game's speed while the film is made; seconds of the film.
+                cmd.kind = state=="world" ? CameraTestCommand::dolly_world : CameraTestCommand::dolly_length;
+                if (!(in >> cmd.delta[0]) || !std::isfinite(cmd.delta[0])) return {};
+            }
             else return {};
         } else if (verb=="scene") {
             if (!(in >> state)) return {};

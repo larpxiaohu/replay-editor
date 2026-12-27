@@ -494,7 +494,10 @@ int main(int argc, char** argv) {
         assert(picture && picture->frames() == 1 && picture->sample(0));
         // Saving a clip with a non-black picture must write a valid sidecar .bmp thumbnail.
         std::vector<uint8_t> thumbRgba;
-        assert(gallery::read_thumbnail(path, thumbRgba, error));
+        while (!gallery::read_thumbnail(path, thumbRgba, error)) { // written after the clip itself
+            assert(GetTickCount64() < limit);
+            Sleep(1);
+        }
         const size_t mid = (gallery::thumb_height / 2) * gallery::thumb_width + (gallery::thumb_width / 2);
         assert(thumbRgba[mid * 4 + 1] > 150 && thumbRgba[mid * 4 + 0] < 35);
         auto& a = clip.tracks[2];

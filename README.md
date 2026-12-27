@@ -1,6 +1,6 @@
 # Replay Editor 0.9
 
-> **Test version, source only.** This editor needs the camera interface of Xiaohu 3.9, which is not released yet. It does nothing useful with Xiaohu 3.8.1 or older. When 3.9 comes out, the editor is part of it and is switched on in the launcher.
+> **Test version.** Ready to use in [Xiaohu 3.9](https://github.com/larpxiaohu/xiaohu-launcher/releases/tag/v3.9.0): launcher, page **Mods**, **Camera suite**. This repository holds its source. It does nothing useful with Xiaohu 3.8.1 or older.
 >
 > **Keep a copy of your saves** before you try a build of your own. What does not work yet stands in [Known limits](KNOWN-LIMITS.md) and in the [changelog](CHANGELOG.md).
 
@@ -22,7 +22,7 @@ The same switch is in Xiaohu's F1 menu and is `XIAOHU_CAMERA_SUITE=1` in `victor
 
 - **Capture & Clip Gallery:** manual takes of any length (**F4**) and a rolling buffer of up to 10 minutes (**Shift+F4**, off until switched on in Replay Settings), capturing picture tracks (H.264/BC1/HDR), game audio PCM, and 3D `ETRK` v2/v3 entity/skeleton tracks. Browse clips with thumbnails, favourites, archive, sort/filter, 3D badge, and **Set Thumbnail** from any playhead frame.
 - **3D Replay & Scene Actors:** Re-enter saved 3D scenes on v4 hosts, fly freely, orbit/follow/look-at any recorded actor or bone from the **Scene Actors** panel, save full-resolution **3D Replay PNG stills** (**P** or **Save 3D Still**), and export 3D clips or mixed 3D + picture projects.
-- **Frozen Shot (Bullet-Time Free Camera):** Press **Ctrl+F2** in-game to freeze time, fly freely, place dolly waypoints, preview, capture stills, or export dolly shots using your chosen codec/container — with full keyboard and gamepad support (`Pad B` remove last waypoint, `Pad Y` save still, `Pad Back` toggle banner, D-pad Up/Down FOV).
+- **Frozen Shot (Bullet-Time Free Camera):** Press **Ctrl+F2** in-game, or choose it on the first page of the editor, to freeze time, fly freely, place dolly waypoints, preview, capture stills, or export dolly shots using your chosen codec/container — with full keyboard and gamepad support (`Pad B` remove last waypoint, `Pad Y` save still, `Pad Back` toggle banner, D-pad Up/Down FOV). In flight mouse and pad move the camera: **F2** (View + Y) opens the window with its buttons, the export and the way back to the game.
 - **Camera Markers & 14 Shake Presets:** Keyframe camera modes (Recorded, Free, Front/Back/Side/Top, Look At, Attached), blends (Cut, Linear, Smooth, Spline, Ease, Dolly), per-marker speed (5%–200%), FOV, focus/DoF, and **14 deterministic shake presets** (including damped one-shot Gunshot and Explosion) with Copy/Paste/Duplicate (`Ctrl+C`/`Ctrl+V`) and 64-step **Undo/Redo** (`Ctrl+Z`/`Ctrl+Y`).
 - **12 Colour Looks & Fine Grading:** Original, Warm, Cool, Noir, Vintage, High Contrast, Sepia, Bleach Bypass, Teal & Orange, Vivid, Matte, and Western, plus Intensity, Saturation, Contrast, Brightness, and Vignette — applied identically to picture exports, 3D Replay exports, mixed exports, Frozen Shot exports, and PNG stills.
 - **Styled Titles & 14 Transitions:** Timed titles/captions with position presets, X/Y, font size, alignment, text & card colours, drop shadow, and fade-in/out ms (`OVLY` v2), plus 14 transitions (Black/White fades, Dissolve, Dip to Black/White, Wipes L/R/U/D, Iris In/Out, Cinematic Bars).
@@ -49,7 +49,7 @@ The same switch is in Xiaohu's F1 menu and is `XIAOHU_CAMERA_SUITE=1` in `victor
 | Ctrl+C / Ctrl+V | Copy / paste selected camera marker settings. |
 | H | Hide or show the editor interface. |
 
-F2, F4, Shift+F4, and Ctrl+F2 are global bindings, chosen so that none of them is one of Xiaohu's own keys. On a controller, View + Y opens the editor and View + X records. While flying in a clip: M (A) sets a camera key, Left / Right (D-pad) move one second in time, V (X) plays the shot, Ctrl+Z (B) takes the last change back, F2 (View) returns to the editor. Every key can be changed under Replay Settings; the remaining commands apply while the editor (or 3D Replay / Frozen Shot) is active.
+F2, F4, Shift+F4, and Ctrl+F2 are global bindings, chosen so that none of them is one of Xiaohu's own keys. On a controller, View + Y opens the editor and View + X records. While flying in a clip: M (A) sets a camera key, Left / Right (D-pad) move one second in time, V (X) plays the shot, Ctrl+Z (B) takes the last change back, F2 (View) returns to the editor. While flying in the Director's scene: M (A) puts the chosen actor before the camera, P (Y) takes a photo, F2 (View) returns to the editor. In the editor LB and RB change the page, and on the film and camera pages a press to the left leads from the panel to the time line. Every key can be changed under Replay Settings; the remaining commands apply while the editor (or 3D Replay / Frozen Shot) is active.
 
 ## Credits and license
 

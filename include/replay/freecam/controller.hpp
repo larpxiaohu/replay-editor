@@ -108,6 +108,8 @@ public:
                                          float elapsedSeconds, const World* world = nullptr) {
         if (!active_ || !std::isfinite(elapsedSeconds)) return {};
         Step(state_, input, settings, std::clamp(elapsedSeconds, 0.f, 0.1f), world);
+        const auto kept = camera::inside_world({state_.position.x, state_.position.y, state_.position.z});
+        state_.position = {kept[0], kept[1], kept[2]};
         const auto q = FromRotation(state_.rotation);
         const auto r = Right(q), u = Up(q), f = Forward(q);
         const auto& p = state_.position;

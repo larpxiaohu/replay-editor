@@ -761,6 +761,308 @@ bool press_freecam() {
     return taken;
 }
 
+// The game takes the scene away while the player flies in it with the window closed: a mission,
+// another game read. The camera and the controls go back at once and the player is told.
+__declspec(noinline) void run_scene_lost(const fs::path& root) {
+    namespace ui = replay_editor::ui;
+    using ui::Action;
+    std::vector<tracks::TimedFrame> frames;
+    for (int i = 0; i <= 400; ++i) {
+        tracks::TimedFrame tf{};
+        tf.time_us = uint64_t(i) * 50000ULL;
+        tf.frame.generation = 100;
+        tf.frame.tick_id = uint64_t(i + 1);
+        tf.frame.has_v2_scene = true;
+        tf.frame.camera = replay_editor::camera::Pose{{1,0,0}, {0,0,1}, {0,-1,0}, {700.f, -5.f, 2.f}, 50.f};
+        auto& ped = tf.frame.characters.emplace().emplace_back();
+        ped.stable_id = 101; ped.model_hash = 0x101;
+        ped.transform = tracks::Transform{{{{1,0,0},{0,1,0},{0,0,1}}}, {700.f, float(i) * .01f, 0.f}};
+        tf.frame.vehicles.emplace();
+        tf.frame.props.emplace();
+        frames.push_back(std::move(tf));
+    }
+    format::Track etrk;
+    std::vector<format::AssetEntry> assets;
+    assert(tracks::build_scene_track(frames, etrk, assets));
+    std::string err;
+    assert(format::save(root / "clips" / "Lost.vclip", format::Clip{20000, {etrk}, assets}, err));
+
+    struct ObservingModules : controller::RecordingModules {
+        using RecordingModules::RecordingModules;
+        ui::Snapshot last;
+        void snapshot(ui::Snapshot& s) override { RecordingModules::snapshot(s); last = s; }
+    };
+    // A clip that somebody holds while the list is made: a virus scanner, or its own saving.
+    const auto held = root / "clips" / "Held.vclip";
+    fs::copy_file(root / "clips" / "Lost.vclip", held);
+    const auto hold = [&] { return CreateFileW(held.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr); };
+    HANDLE holder = hold();
+    assert(holder != INVALID_HANDLE_VALUE);
+
+    g_host.resetState();
+    SetEnvironmentVariableA("REPLAY_EDITOR_TEST_SCRIPT", nullptr);
+    auto owned = std::make_unique<ObservingModules>(root / "clips", xiaohu_local_recording_epoch_v1);
+    auto* mods = owned.get();
+    auto ctrl = std::make_unique<controller::Controller>(std::move(owned), xiaohu_local_recording_epoch_v1, root);
+    assert(ctrl->attach(g_host.api1));
+    WarpScreen screen;
+    const auto& s = mods->last;
+    const auto until = [&](const char* what, auto done, int tries = 600) {
+        for (int i = 0; i < tries; ++i) {
+            screen.present_frame();
+            if (done()) return;
+            Sleep(5);
+        }
+        std::fprintf(stderr, "scene lost: %s did not happen. Status: %s\n", what, s.status.c_str());
+        assert(false);
+    };
+    const auto lose = [&] { // what the host does when a mission begins
+        for (auto& kv : g_host.puppets) kv.second.destroyed = true;
+        g_host.activeLease = 0;
+    };
+    const auto camera_is_the_games = [&] {
+        for (int i = 0; i < 20; ++i) { screen.present_frame(); Sleep(5); }
+        const auto held = g_host.preViewAppliedCount;
+        for (int i = 0; i < 10; ++i) { screen.present_frame(); Sleep(5); }
+        return g_host.preViewAppliedCount == held;
+    };
+
+    until("both clips", [&] { return s.clips.size() == 2; });
+    const auto in3d = [&] { return std::count_if(s.clips.begin(), s.clips.end(), [](const ui::Clip& c) { return c.hasSceneTrack; }); };
+    assert(in3d() == 1);
+    CloseHandle(holder);
+    until("the scene of the clip that was held", [&] { return in3d() == 2; }, 2000);
+    holder = hold();
+    std::thread release([&] { Sleep(100); CloseHandle(holder); });
+    format::Clip patient;
+    assert(format::load(held, patient, err) && patient.duration_ms == 20000);
+    release.join();
+    fs::remove(held);
+    until("the clip", [&] { return s.clips.size() == 1; }, 2000);
+    ctrl->submit({Action::openClip, s.clips.front().id});
+    until("opening the clip", [&] { return s.activeClip != 0 && s.clipHasSceneTrack; });
+    // The replay buffer runs before, and stands still in the clip: the street around it is empty.
+    uint64_t tick = 0;
+    const auto play_on = [&](int pictures) {
+        for (int i = 0; i < pictures; ++i) { screen.push_snapshot(++tick, float(tick)); screen.present_frame(); Sleep(4); }
+        mods->scene_history().flush(2000);
+        return mods->scene_history().stats().accepted;
+    };
+    const auto played = play_on(20);
+    ctrl->submit({Action::flyCamera, s.activeClip});
+    until("flying", [&] { return s.sceneReplayActive && s.sceneFreecamActive; });
+    const auto entered = play_on(3);
+    assert(played > 0 && play_on(20) == entered);
+    ctrl->submit({Action::togglePlayback, s.activeClip, 0, 1.});
+    until("the clip to play", [&] { return s.playing && s.playheadSeconds > .1; });
+    lose();
+    until("the end of the scene", [&] { return !s.sceneReplayActive; });
+    until("the reason on the screen", [&] { return !s.toast.empty(); }, 5);
+    assert(!s.sceneFreecamActive && camera_is_the_games() && !s.playing);
+
+    // Play, and the window closed before the worker has said that it plays.
+    ctrl->submit({Action::toggleEditor});
+    for (int i = 0; i < 20; ++i) { screen.present_frame(); Sleep(5); }
+    ctrl->submit({Action::togglePlayback, s.activeClip, 0, 1.});
+    ctrl->submit({Action::closeEditor});
+    assert(camera_is_the_games() && !s.playing);
+
+    // Recording is of the game, not of a clip that is open: it ends the clip first.
+    ctrl->submit({Action::flyCamera, s.activeClip});
+    until("flying again", [&] { return s.sceneReplayActive && s.sceneFreecamActive; });
+    ctrl->submit({Action::toggleRecording});
+    until("recording the game", [&] { return s.recording && !s.sceneReplayActive; });
+    assert(!g_host.activeLease && camera_is_the_games() && s.recording);
+    ctrl->submit({Action::toggleRecording});
+    until("the end of the recording", [&] { return !s.recording; });
+
+    // The Director's scene, flown through with the window closed.
+    ctrl->submit({Action::directorRehearse});
+    until("the rehearsal", [&] { return s.director.rehearsing && g_host.activeLease; });
+    ctrl->submit({Action::toggleFreecam});
+    until("flying in the Director's scene", [&] { return s.director.freecamActive; });
+    for (int i = 0; i < 200 && !s.toast.empty(); ++i) screen.present_frame();
+    assert(s.toast.empty());
+    lose();
+    until("the end of the Director's scene", [&] { return !s.director.rehearsing; });
+    until("its reason on the screen", [&] { return !s.toast.empty(); }, 5);
+    assert(!s.director.freecamActive && camera_is_the_games());
+}
+
+// Anything in any order: what a player presses and what the game does to them. Whatever came
+// before, closing the editor gives everything back: the scene, the clock, the camera, the keys.
+__declspec(noinline) int run_anything(const fs::path& root, const fs::path& ffmpegPath, unsigned seed, int rounds) {
+    namespace ui = replay_editor::ui;
+    using ui::Action;
+    std::string err;
+    for (int n = 0; n < 3; ++n) {
+        std::vector<tracks::TimedFrame> frames;
+        for (int i = 0; i <= 60; ++i) {
+            tracks::TimedFrame tf{};
+            tf.time_us = uint64_t(i) * 50000ULL;
+            tf.frame.generation = 100 + n;
+            tf.frame.tick_id = uint64_t(i + 1);
+            tf.frame.has_v2_scene = true;
+            tf.frame.camera = replay_editor::camera::Pose{{1,0,0}, {0,0,1}, {0,-1,0}, {700.f + n, -5.f, 2.f}, 50.f};
+            auto& people = tf.frame.characters.emplace();
+            for (uint64_t who = 0; who < 3; ++who) {
+                auto& ped = people.emplace_back();
+                ped.stable_id = 101 + who + 10 * n; ped.model_hash = 0x101 + who;
+                if (!who) ped.entity_flags = XIAOHU_ENTITY_IS_LOCAL_PLAYER;
+                ped.transform = tracks::Transform{{{{1,0,0},{0,1,0},{0,0,1}}}, {700.f + float(who), float(i) * .05f, 0.f}};
+            }
+            tf.frame.vehicles.emplace();
+            tf.frame.props.emplace();
+            frames.push_back(std::move(tf));
+        }
+        format::Track etrk;
+        std::vector<format::AssetEntry> assets;
+        assert(tracks::build_scene_track(frames, etrk, assets));
+        const auto name = "Any" + std::to_string(n) + ".vclip";
+        assert(format::save(root / "clips" / name, n == 2 ? format::Clip{1000, {}} : format::Clip{3000, {etrk}, assets}, err));
+    }
+    format::Project film{"Film", {{"Any0.vclip", 3000, 0, 500, {}}, {"Any1.vclip", 3000, 1000, 1600, {}}, {"Any2.vclip", 1000, 0, 300, {}}}};
+    for (int i = 0; i < 2; ++i) assert(format::write_segment_scene_mode(film.clips[i], true, err));
+    assert(format::save(root / "projects" / "Film.vproj", film, err));
+
+    struct ObservingModules : controller::RecordingModules {
+        using RecordingModules::RecordingModules;
+        ui::Snapshot last;
+        void snapshot(ui::Snapshot& s) override { RecordingModules::snapshot(s); last = s; }
+    };
+    g_host.resetState();
+    static bool frozen, clockRefuses;
+    frozen = clockRefuses = false;
+    g_host.api1.set_clock = [](uint32_t on, float) -> int32_t { if (clockRefuses) return 0; frozen = on == 1; return 1; };
+    SetEnvironmentVariableA("REPLAY_EDITOR_TEST_SCRIPT", nullptr);
+    auto owned = std::make_unique<ObservingModules>(root / "clips", xiaohu_local_recording_epoch_v1);
+    auto* mods = owned.get();
+    const unsigned doings = fs::is_regular_file(ffmpegPath) ? 50 : 46; // films are written only with the real program
+    mods->exportDefaults.ffmpeg = ffmpegPath;
+    mods->exportDefaults.fpsNumerator = 10;
+    mods->exportDefaults.fpsDenominator = 1;
+    mods->exportDefaults.codec = exporting::Codec::Ffv1;
+    auto ctrl = std::make_unique<controller::Controller>(std::move(owned), xiaohu_local_recording_epoch_v1, root);
+    assert(ctrl->attach(g_host.api1));
+    WarpScreen screen;
+    const auto& s = mods->last;
+    uint64_t random = 0x9e3779b97f4a7c15ull * (seed + 1), tick = 0;
+    const auto dice = [&](unsigned n) { random ^= random << 13; random ^= random >> 7; random ^= random << 17; return unsigned((random >> 11) % n); };
+    std::vector<std::string> story;
+    int films = 0, written = 0;
+    const auto show = [&](int pictures) {
+        for (int i = 0; i < pictures; ++i) {
+            const bool was = s.exporting, had = s.exportedOnce;
+            screen.push_snapshot(++tick, float(tick % 1000));
+            screen.present_frame();
+            films += !was && s.exporting;
+            written += !had && s.exportedOnce;
+        }
+    };
+    const auto key = [&](unsigned vk, bool down) {
+        XiaohuInput ev{1, UINT(down ? WM_KEYDOWN : WM_KEYUP), 0, vk, 0, nullptr};
+        return g_host.inputCb(&ev);
+    };
+    const auto focus = [&](bool on) { XiaohuInput ev{1, UINT(on ? WM_SETFOCUS : WM_KILLFOCUS), 0, 0, 0, nullptr}; g_host.inputCb(&ev); };
+    const auto lose = [&] { for (auto& kv : g_host.puppets) kv.second.destroyed = true; g_host.activeLease = 0; };
+    const auto send = [&](Action action, double value = 0, uint64_t clip = 0) {
+        ui::Command c{action, clip ? clip : s.activeClip, 0, value};
+        c.project = s.activeProject;
+        c.segment = s.activeSegment;
+        ctrl->submit(c);
+    };
+    static constexpr unsigned keys[] = {VK_F2, VK_F4, 'M', 'V', 'H', 'K', 'W', VK_LCONTROL, VK_LSHIFT, VK_LEFT, VK_RIGHT, 'Z', 'P', VK_F7, VK_LMENU};
+    show(30);
+    for (int round = 0; round < rounds; ++round) {
+        story.clear();
+        for (int step = 0, steps = 5 + int(dice(40)); step < steps; ++step) {
+            const auto what = dice(doings);
+            story.push_back(std::to_string(what));
+            switch (what) {
+            case 0: case 1: send(Action::toggleEditor); break;
+            case 2: send(Action::closeEditor); break;
+            case 3: send(Action::hideUi); break;
+            case 4: case 5: send(Action::toggleFreecam); break;
+            case 6: send(Action::toggleRecording); break;
+            case 7: send(Action::saveBuffer); break;
+            case 8: case 9: if (!s.clips.empty()) send(Action::openClip, 0, s.clips[dice(unsigned(s.clips.size()))].id); break;
+            case 10: case 11: send(Action::enterSceneReplay); break;
+            case 12: send(Action::exitSceneReplay); break;
+            case 13: case 14: send(Action::flyCamera); break;
+            case 15: send(Action::sceneSetKey); break;
+            case 16: send(Action::sceneJump, double(dice(5)) - 2.); break;
+            case 17: send(Action::scenePlayShot); break;
+            case 18: case 19: send(Action::togglePlayback); break;
+            case 20: send(Action::seek, dice(30) * .1); break;
+            case 21: send(Action::stop); break;
+            case 22: if (!s.projects.empty()) { ui::Command c{Action::openProject}; c.project = s.projects.front().id; ctrl->submit(c); } break;
+            case 23: case 24: send(Action::playFilm); break;
+            case 25: send(Action::stopFilm); break;
+            case 26: if (!s.segments.empty()) { ui::Command c{Action::openSegment}; c.project = s.activeProject; c.segment = s.segments[dice(unsigned(s.segments.size()))].id; ctrl->submit(c); } break;
+            case 27: { ui::Command c{Action::directorAddActor}; c.director.kind = XIAOHU_ACTOR_PED; c.director.modelHash = 0x500 + dice(4); ctrl->submit(c); break; }
+            case 28: case 29: send(Action::directorRehearse); break;
+            case 30: send(Action::directorAction); break;
+            case 31: send(Action::directorCut); break;
+            case 32: send(Action::directorTeardown); break;
+            case 33: { ui::Command c{Action::directorSetTime}; c.director.flag = dice(2) != 0; c.director.timeHour = int(dice(24)); ctrl->submit(c); break; }
+            case 34: send(Action::frozenAddMarker); send(Action::frozenTogglePreview); break;
+            case 35: send(Action::directorNewScene); break;
+            case 36: lose(); break; // a mission begins
+            case 37: g_host.worldNotReady = dice(2) != 0; break;
+            case 38: g_host.defaultDelayPolls = int(dice(12)); break;
+            case 39: clockRefuses = dice(2) != 0; break;
+            case 40: focus(false); show(1 + int(dice(3))); focus(true); break;
+            case 41: lose(); g_host.epoch.store(0); show(1 + int(dice(4))); g_host.epoch.store(200 + tick); break;
+            case 42: case 43: case 44: { const auto vk = keys[dice(unsigned(std::size(keys)))]; key(vk, true); show(1); if (dice(4)) key(vk, false); break; }
+            case 46: case 47: send(Action::exportClip); break;
+            case 48: send(Action::exportProject); break;
+            case 49: show(1 + int(dice(40))); break;
+            default: Sleep(dice(60)); break;
+            }
+            show(1 + int(dice(4)));
+        }
+        // The way out, as a player takes it. A take holds a Director's scene on purpose: it ends first.
+        g_host.worldNotReady = clockRefuses = false;
+        g_host.defaultDelayPolls = 0;
+        for (const auto vk : keys) key(vk, false);
+        focus(true);
+        const auto free_again = [&] {
+            return !g_host.activeLease && !frozen && !s.sceneReplayActive && !s.sceneFreecamActive && !s.director.rehearsing &&
+                !s.director.freecamActive && !s.frozen.active && !s.playing && !s.recording && !s.film.playing && !s.exporting;
+        };
+        if (dice(2)) send(Action::stop); // half of the films are cancelled
+        bool out = false;
+        for (int tries = 0; tries < 6 && !out; ++tries) {
+            if (s.recording) send(Action::toggleRecording);
+            show(3);
+            if (s.frozen.active) send(Action::toggleFreecam);
+            show(3);
+            send(Action::closeEditor);
+            for (int i = 0; i < 40 && !out; ++i) { show(2); Sleep(3); out = free_again(); }
+            for (int i = 0; i < 4000 && s.exporting; ++i) { show(2); Sleep(3); } // it is written to its end
+            Sleep(30); // a film that waited for its clips begins only now
+            show(3);
+            out = free_again();
+        }
+        show(3);
+        const auto held = g_host.preViewAppliedCount;
+        show(5);
+        const bool camera = g_host.preViewAppliedCount == held, keysFree = !key('X', true) && !key('X', false);
+        if (!out || !camera || !keysFree || g_host.livePuppets()) {
+            std::string all;
+            for (const auto& part : story) all += part + " ";
+            std::fprintf(stderr, "anything: seed %u round %d is not free again: lease=%llu frozen=%d scene=%d flying=%d director=%d/%d shot=%d playing=%d recording=%d film=%d camera=%d keys=%d puppets=%zu fault=%d clip=%llu status=%s\nsteps: %s\n",
+                seed, round, static_cast<unsigned long long>(g_host.activeLease), frozen, s.sceneReplayActive, s.sceneFreecamActive, s.director.rehearsing,
+                s.director.freecamActive, s.frozen.active, s.playing, s.recording, s.film.playing, camera, keysFree, g_host.livePuppets(),
+                g_host.hasLog("stopped after an internal fault"), static_cast<unsigned long long>(s.activeClip), s.exporting, s.status.c_str(), all.c_str());
+            return 1;
+        }
+    }
+    assert(!g_host.hasLog("stopped after an internal fault"));
+    std::printf("films begun %d, written %d; last status: %s\n", films, written, s.status.c_str());
+    return 0;
+}
+
 // A player's first five minutes with nothing but keys and the buttons on the
 // screen: open the clip, fly, two camera keys, look at the shot, export, close.
 __declspec(noinline) void run_first_use(const fs::path& root, const fs::path& ffmpegPath) {
@@ -836,6 +1138,13 @@ __declspec(noinline) void run_first_use(const fs::path& root, const fs::path& ff
     until("flying", [&] { return s.sceneReplayActive && s.sceneFreecamActive && g_host.preViewAppliedCount; });
     assert(key('X', true) == 1 && key('X', false) == 1);
     for (int i = 0; i < 3; ++i) screen.present_frame();
+    // Without a camera key the same button plays the clip around the player, and stops it.
+    tap('V');
+    until("the clip plays around them", [&] { return s.playing && s.sceneFreecamActive && !s.shotPreview && s.playheadSeconds > 0.; });
+    tap('V');
+    until("the clip stands", [&] { return !s.playing && s.sceneFreecamActive; });
+    ctrl->submit({Action::seek, s.activeClip});
+    until("back at the beginning", [&] { return s.playheadSeconds == 0.; });
     tap('M');
     until("the first key", [&] { return ui::cameraKeyCount(s) == 1; });
     assert(s.markers[0].seconds == 0. && s.markers[0].blend != ui::Blend::cut);
@@ -1266,8 +1575,9 @@ __declspec(noinline) void run_ultrawide_export_regression(const fs::path& root, 
         assert(ctrl->attach(g_host.api1));
 
         WarpScreen screen(3440, 1440, DXGI_FORMAT_B8G8R8A8_UNORM, true);
-        // Every film waits for its encoder to be asked, so count time and not pictures.
-        const auto limit = GetTickCount64() + 200000;
+        // Every film waits for its encoder to be asked, so count time and not pictures. Two of the
+        // seven films draw every picture eight times at 3440x1440 on the processor.
+        const auto limit = GetTickCount64() + 900000;
         for (int i = 0; GetTickCount64() < limit; ++i) {
             if (g_host.sceneCaptureCb && i < 24) {
                 std::vector<XiaohuEntitySample> ents;
@@ -1311,15 +1621,18 @@ __declspec(noinline) void run_ultrawide_export_regression(const fs::path& root, 
                 g_host.sceneCaptureCb(&snap);
             }
             screen.present_frame();
-            if (g_host.hasLog("TEST scene_exit ok") || g_host.hasLog("TEST export_wait fail")) break;
+            if (g_host.hasLog("TEST scene_exit ok") || g_host.hasLog("TEST export_wait fail") || safety::disabled.load()) break;
         }
 
         if (!g_host.hasLog("TEST scene_exit ok")) {
+            if (safety::disabled.load()) std::cerr << "The editor stopped itself: " << safety::cause << std::endl;
             std::lock_guard lock(g_host.logMutex);
+            // What the script did, and what came last.
             const size_t startIdx = g_host.logs.size() > 12 ? g_host.logs.size() - 12 : 0;
-            for (size_t li = startIdx; li < g_host.logs.size(); ++li)
-                std::cerr << "[log] " << g_host.logs[li] << "\n";
+            for (size_t li = 0; li < g_host.logs.size(); ++li)
+                if (li >= startIdx || g_host.logs[li].rfind("TEST ", 0) == 0) std::cerr << "[log] " << g_host.logs[li] << "\n";
         }
+        assert(!safety::disabled.load());
         assert(!g_host.hasLog("TEST export_wait fail"));
         assert(g_host.hasLog("TEST cue_title ok"));
         assert(g_host.hasLog("TEST cue_transition ok"));
@@ -1492,10 +1805,12 @@ int main(int argc, char** argv) {
             assert(g_host.captureMaxHz == 30 && g_host.captureMaxPose == 9);
 
             WarpScreen screen;
-            for (int i = 0; i < 80; ++i) {
+            const auto limit = GetTickCount64() + 30000;
+            for (int i = 0; i < 80 || GetTickCount64() < limit; ++i) { // the video is not ready sooner on a busy PC
                 screen.push_snapshot(uint64_t(i + 1), float(i) * 0.5f);
                 screen.present_frame();
                 if (g_host.hasLog("TEST scene_exit ")) break;
+                if (i >= 80) Sleep(5);
             }
 
             assert(g_host.hasLog("TEST record_start ok"));
@@ -2520,6 +2835,22 @@ int main(int argc, char** argv) {
             ctrl->submit({UiAction::stopFilm});
             until("second end", [&] { return !s.film.playing && !g_host.activeLease; });
             assert(s.film.played == 1);
+
+            // Played from inside a clip: the player stands in it again afterwards, and as they did
+            // not fly before, the camera follows the clip and not a flight they never began.
+            replay_editor::ui::Command into{UiAction::openSegment};
+            into.project = s.activeProject;
+            into.segment = s.segments[0].id;
+            ctrl->submit(into);
+            until("the first clip", [&] { return s.activeSegment == s.segments[0].id && s.clipHasSceneTrack; });
+            ctrl->submit({UiAction::enterSceneReplay});
+            until("the clip in 3D", [&] { return s.sceneReplayActive; });
+            ctrl->submit(play);
+            until("third start", [&] { return s.film.playing && s.film.seconds > .3 && s.sceneFreecamActive; });
+            ctrl->submit({UiAction::stopFilm});
+            until("third end", [&] { return !s.film.playing; });
+            for (int i = 0; i < 5; ++i) screen.present_frame();
+            assert(s.sceneReplayActive && g_host.activeLease && !s.sceneFreecamActive);
         }
     } else if (mode == "no-host" || mode == "puppet-fail") {
         // 7. Clear states & messages when host lacks scene support OR puppets fail.
@@ -3252,6 +3583,11 @@ int main(int argc, char** argv) {
         run_live_settings_editing(root, langSrc);
     } else if (mode == "first-use") {
         run_first_use(root, ffmpegPath);
+    } else if (mode == "scene-lost") {
+        run_scene_lost(root);
+    } else if (mode == "anything") {
+        const int failed = run_anything(root, ffmpegPath, argc >= 4 ? unsigned(std::atoi(argv[3])) : 1u, argc >= 5 ? std::atoi(argv[4]) : 12);
+        if (failed) return failed;
     } else if (mode == "ultrawide-export") {
         const fs::path ffprobePath = argc >= 4 ? fs::u8path(argv[3])
             : (ffmpegPath.parent_path() / L"ffprobe.exe");
@@ -3285,7 +3621,7 @@ int main(int argc, char** argv) {
             auto ctrl = std::make_unique<controller::Controller>(std::move(owned), xiaohu_local_recording_epoch_v1, root);
             ctrl->loadSettings(root / "ReplayEditor.dll");
             assert(ctrl->attach(g_host.api1));
-            assert(g_host.captureMaxPose == 32);
+            assert(g_host.captureMaxPose == 48);
 
             WarpScreen screen;
             for (int i = 0; i < 65; ++i) {

@@ -25,7 +25,8 @@ constexpr uint64_t longest_wait_us = 8000000; // then the film goes on with whoe
 void Controller::play_film(double from) {
     if (filmOn_) { stop_film(true); return; }
     if (export_epoch_ || waitingExport_) { model_.status = "A film is being written. Wait for it, or cancel it."; return; }
-    if (!editing_ || !session_ || !model_.activeProject || model_.segments.empty()) {
+    if (!session_) { model_.status = "3D Replay requires a verified local session."; return; }
+    if (!editing_ || !model_.activeProject || model_.segments.empty()) {
         model_.status = "Put clips into the project first.";
         return;
     }
@@ -39,6 +40,7 @@ void Controller::play_film(double from) {
     }
     filmOn_ = true;
     filmEntered_ = !sceneActive_.load();
+    filmFlies_ = false;
     filmFlat_ = filmReleased_ = filmSeen_ = filmHadScene_ = false;
     filmAsked_ = filmWaitSince_ = now_;
     filmPlayed_ = model_.film.played;
@@ -75,6 +77,7 @@ void Controller::stop_film(bool toTheEditor) {
         sceneHost_->drop_next();
         preparedAfter_ = 0;
         if (filmEntered_ || filmFlat_) exit_scene_replay();
+        else if (filmFlies_) release_freeze(); // they stood in the clip and did not fly
         else if (sceneFreecam_.load() && generation_.load()) hotkeys_.input.capture_flight(generation_.load());
     }
     filmFlat_ = false;
@@ -178,7 +181,10 @@ void Controller::update_film(bool editsCurrent) {
         }
         return; // it takes its first step in this frame
     }
-    if (sceneActive_.load() && !sceneFreecam_.load() && filmSegment_ != model_.activeSegment) toggle_freeze(); // for the stop key
+    if (sceneActive_.load() && !sceneFreecam_.load() && filmSegment_ != model_.activeSegment) { // for the stop key
+        toggle_freeze();
+        filmFlies_ = sceneFreecam_.load();
+    }
     if (filmSegment_ != model_.activeSegment) {
         filmSegment_ = model_.activeSegment;
         filmReleased_ = filmHeld_ = false;

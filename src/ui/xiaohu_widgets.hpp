@@ -333,7 +333,7 @@ inline bool card_row(const char* hidden, bool now, float height) {
     IMGUI_TEST_ENGINE_ITEM_INFO(id, hidden, g.LastItemData.StatusFlags);
     return pressed;
 }
-enum class Sign { star, starFull, tray, bin, undo, redo, film, layers, camera, sliders, frame, people, leave, question, cross };
+enum class Sign { star, starFull, tray, bin, undo, redo, film, layers, camera, sliders, frame, people, leave, question, cross, pause };
 inline void sign(ImDrawList* draw, Sign what, ImVec2 c, float s, ImU32 colour) {
     const ImU32 ink = tint(colour);
     const float w = std::max(1.2f, s * .19f);
@@ -388,6 +388,9 @@ inline void sign(ImDrawList* draw, Sign what, ImVec2 c, float s, ImU32 colour) {
         draw->AddCircle({c.x, c.y - s * .45f}, s * .38f, ink, 0, w);
         draw->PathArcTo({c.x, c.y + s * .92f}, s * .78f, IM_PI * 1.04f, IM_PI * 1.96f, 18);
         draw->PathStroke(ink, 0, w);
+    } else if (what == Sign::pause) { // the clock stands
+        draw->AddCircle(c, s, ink, 0, w);
+        for (const float side : {-.3f, .3f}) draw->AddLine({c.x + s * side, c.y - s * .42f}, {c.x + s * side, c.y + s * .42f}, ink, w * 1.3f);
     } else if (what == Sign::question) {
         const float size = s * 2.3f;
         const float wide = width_at(size, "?");

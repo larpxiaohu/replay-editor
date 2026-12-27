@@ -65,7 +65,7 @@ void Capture::record(ID3D12GraphicsCommandList* list, ID3D12Resource* buffer, DX
 void Capture::wait(ID3D12CommandQueue* q) {
     if (!q) throw std::runtime_error("Missing submission queue");
     require(q->Signal(fence.Get(),++serial), "Signal capture fence");
-    require(wait_for_fence(fence.Get(),serial), "Capture fence failed or timed out");
+    require(wait_for_fence(fence.Get(),serial,60000), "Capture fence failed or timed out");
     pendingSource.Reset();
 }
 void Capture::copyPixels(std::vector<BYTE>& frame, bool hdr10) {

@@ -21,7 +21,7 @@ DWORD WINAPI start(void* module) {
             auto* lifetime = controller.release();
             keep_reference = true;
             if (!lifetime->attach(*api)) {
-                replay::safety::disable();
+                replay::safety::disable("the host refused the callbacks");
                 if (!api->log) return;
                 constexpr char error[] = "Replay Editor callback registration failed";
                 api->log(error, sizeof(error)-1);

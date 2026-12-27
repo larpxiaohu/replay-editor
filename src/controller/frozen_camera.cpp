@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "controller.hpp"
+#include "replay_editor/first_run.hpp"
 #include "export_timing.hpp"
 #include "replay/movies.hpp"
 #include "editing.hpp"
@@ -348,12 +349,27 @@ bool Controller::exit_scene_replay() {
     return wasActive;
 }
 
+// The scene is gone, and nobody asked for it: a mission, another game read, a clip that cannot be
+// shown. With the window closed only this tells the player why, and a clip that played on would
+// hold the game's camera until its end.
+void Controller::scene_lost(const std::string& why) {
+    exit_scene_replay();
+    model_.status = why;
+    if (visible_ || filmOn_) return;
+    if (model_.playing && model_.activeClip) {
+        bool ignored = true;
+        edit_now({Action::togglePlayback, 0, 0, -1.}, ignored);
+        resumeNative_.store(true); // the worker answers a picture or two later
+    }
+    say(why);
+}
+
 bool Controller::step_scene_replay(double seconds, bool forceCut) {
     if (filmFlat_ && sceneActive_.load()) { sceneSteppedThisFrame_ = true; return true; } // a clip without a scene
     if (!sceneActive_.load() || !sceneTrack_ || !sceneLease_ ||
         sceneHost_->active_lease() != sceneLease_) {
         if (sceneActive_.load() || sceneLease_ || sceneHost_->active_lease())
-            exit_scene_replay();
+            scene_lost("3D Replay lease lost; falling back to picture playback.");
         return false;
     }
     const uint64_t tUs = static_cast<uint64_t>(std::max<long long>(0, std::llround(seconds * 1e6)));
@@ -362,8 +378,7 @@ bool Controller::step_scene_replay(double seconds, bool forceCut) {
     bool interpCut = false;
     if (!sceneTrack_->sample_at(tUs, frameData, &interpCut)) {
         sceneFailureNotice_ = "3D Replay sample failed; fell back to picture playback.";
-        exit_scene_replay();
-        model_.status = sceneFailureNotice_;
+        scene_lost(sceneFailureNotice_);
         return false;
     }
     cut = cut || interpCut;
@@ -383,8 +398,7 @@ bool Controller::step_scene_replay(double seconds, bool forceCut) {
     sceneSteppedThisFrame_ = true;
     if (res == scene::V4SceneHost::StepResult::failed || sceneHost_->active_lease() != sceneLease_) {
         sceneFailureNotice_ = "3D Replay lease lost; falling back to picture playback.";
-        exit_scene_replay();
-        model_.status = sceneFailureNotice_;
+        scene_lost(sceneFailureNotice_);
         return false;
     }
     lastSceneTimeUs_ = tUs;
@@ -957,7 +971,7 @@ bool Controller::export_mixed_project() {
         const uint64_t segOutEndUs = static_cast<uint64_t>(std::llround(double(seg.startFrame + seg.frameCount) * secondsPerFrame * 1e6));
         if (settings.writeChapters) {
             const std::string title = i < model_.segments.size() && !model_.segments[i].name.empty()
-                ? model_.segments[i].name : ("Segment " + std::to_string(i + 1));
+                ? replay_editor::first_run::clip_title(model_.segments[i].name) : ("Segment " + std::to_string(i + 1));
             settings.chapters.push_back({segOutStartUs / 1000, title});
         }
         if (seg.is3d && !seg.cues.empty()) {
@@ -985,7 +999,7 @@ bool Controller::export_mixed_project() {
     }
 
     const fs::path outDir = movies::exports_directory(editing_->root());
-    settings.output = exporting::exportFile(outDir, L"Project", settings.codec);
+    settings.output = exporting::exportFile(outDir, film_name(model_), settings.codec);
     grade_under_titles(plan, std::any_of(job->segments.begin(), job->segments.end(),
         [](const auto& seg) { return !seg.is3d && !seg.cues.empty(); }));
     if (settings.framesGraded) picCache->grade = settings.grade;
@@ -1153,6 +1167,9 @@ void Controller::run_camera_script(uint64_t frame, bool& editsCurrent) {
                 scriptWaitStartMs_ = GetTickCount64();
                 scriptWaitStartFrame_ = frame;
             }
+            // A minute without a new picture is too long. A long film with every picture made of eight is not.
+            const uint64_t made = export_epoch_ != 0 && export_progress_ ? export_progress_->frames : 0;
+            if (made != scriptWaitMade_) { scriptWaitMade_ = made; scriptWaitStartMs_ = GetTickCount64(); }
             const bool timedOut = (export_epoch_ != 0 || waitingExport_) && (GetTickCount64() - scriptWaitStartMs_ >= 60000);
             if ((export_epoch_ != 0 || waitingExport_) && !timedOut) return;
             ++scriptCursor_;
@@ -1184,6 +1201,8 @@ void Controller::run_camera_script(uint64_t frame, bool& editsCurrent) {
                 " bytes=" + std::to_string(bytes) +
                 " encoder=" + lastExportEncoder_ +
                 stillField;
+            // All of the above is the film before, when this one did not get done.
+            if (timedOut) testDetail += " stood_at=" + std::to_string(made);
             if (!lastExportOutput_.empty()) testDetail += " output=" + lastExportOutput_.u8string();
             log_script("Camera test script f" + std::to_string(cmd.frame) +
                 " at Present " + std::to_string(frame) + " " +
@@ -1677,7 +1696,7 @@ void Controller::run_camera_script(uint64_t frame, bool& editsCurrent) {
                 ui::Command saveCmd{Action::saveProject};
                 saveCmd.project = model_.activeProject;
                 apply_edit_sync(saveCmd);
-                applied = model_.status.empty();
+                applied = model_.status.empty() || model_.status == "Project saved.";
             }
             const auto projPath = find_project_path(model_.activeProject);
             const auto bytes = file_bytes(projPath);
@@ -2258,6 +2277,8 @@ void Controller::run_camera_script(uint64_t frame, bool& editsCurrent) {
         case CameraTestCommand::look:
         case CameraTestCommand::dolly_add:
         case CameraTestCommand::dolly_export:
+        case CameraTestCommand::dolly_world:
+        case CameraTestCommand::dolly_length:
             applied = run_frozen_script_command(cmd, frame, detail);
             testDetail = detail;
             break;
@@ -2941,7 +2962,7 @@ bool Controller::frozen_view(uint64_t frame, XiaohuViewPose& view) {
     auto publish=[&](const cam::Pose& pose){
         auto copy=[](const cam::Vec3& from,float* to){ std::copy(from.begin(),from.end(),to); };
         copy(pose.right,view.right); copy(pose.up,view.up); copy(pose.back,view.back);
-        copy(pose.position,view.position); view.vertical_fov_degrees=pose.vertical_fov_degrees;
+        copy(cam::inside_world(pose.position),view.position); view.vertical_fov_degrees=pose.vertical_fov_degrees;
     };
     auto advance_flight=[&](uint64_t gen, float elapsed) -> std::optional<cam::Pose> {
         const auto end = scriptMoveEnd_.load();
@@ -3190,7 +3211,9 @@ bool Controller::frozen_view(uint64_t frame, XiaohuViewPose& view) {
     std::optional<cam::Pose> result;
     auto job=std::atomic_load(&frozenExport_);
     const auto index=job ? job->index.load() : 0;
+    bool moving=false;
     if (job && job->generation==generation) {
+        moving=!world_stands_at(*job,index);
         (void)hotkeys_.input.take_flight_input(generation);
         auto sample=replay_editor::markers::evaluate(job->markers,job->start+index*job->secondsPerFrame,{},job->spline);
         if (sample) {
@@ -3228,7 +3251,7 @@ bool Controller::frozen_view(uint64_t frame, XiaohuViewPose& view) {
     if (job && !lock) return false;
     publish(pose);
     if (lock) {
-        frozenViews_[frame % frozenViews_.size()]={job,frame,index};
+        frozenViews_[frame % frozenViews_.size()]={job,frame,index,moving};
         sampleGeneration_=generation;
         flightMarker_.camera=ui::Camera::free;
         flightMarker_.blend=ui::Blend::linear;
@@ -3265,6 +3288,7 @@ bool Controller::configure_frozen_export(ExportPlan& plan,const ui::Command& com
     job->spline=model_.splineDefaults;
     job->start=start;
     job->secondsPerFrame=double(plan.settings.fpsDenominator)/plan.settings.fpsNumerator;
+    job->worldSpeed=frozenStep_ ? frozenWorldSpeed_ : 0.f;
     const auto valid=[this,job,epoch=session_]{
         return epoch_ && epoch_()==epoch && generation_.load()==job->generation;
     };

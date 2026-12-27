@@ -498,10 +498,11 @@ bool Controller::director_step() {
     director_settle_props();
     directorSteppedThisFrame_ = true;
     if (res == director::DirectorRuntime::StepResult::failed) {
-        directorNotice_ = "Director staging lease lost; restored live world.";
         directorSnapWanted_.clear();
-        director_teardown();
+        director_teardown(); // clears the notice
+        directorNotice_ = "Director staging lease lost; restored live world.";
         model_.status = directorNotice_;
+        if (!visible_) say(directorNotice_); // flown or filmed without the window
         return false;
     }
     return true;

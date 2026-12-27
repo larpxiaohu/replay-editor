@@ -6,6 +6,7 @@
 #include <utility>
 #include <algorithm>
 #include <cmath>
+#include <climits>
 #include <iomanip>
 #include <locale>
 #include <sstream>
@@ -34,6 +35,7 @@ void Controller::reset_frozen_shot_state() {
     pendingPreviewScrub_.store(-1.0);
     pendingFov_.store(0.f);
     flightSpeedScale_.store(1.0f);
+    frozenWorldSpeed_ = 0.f;
     frozenMarkers_.clear();
     nextFrozenMarkerId_ = 0;
     std::atomic_store(&frozenDollyPath_, std::shared_ptr<const FrozenDollyPath>{});
@@ -63,6 +65,8 @@ void Controller::update_frozen_snapshot() {
     f.smoothing = flightSmoothing_.load();
     f.durationSeconds = frozenDurationSeconds_;
     f.previewSeconds = frozenPreviewTime_.load();
+    f.canSlow = frozenStep_ != nullptr;
+    f.worldSpeed = frozenWorldSpeed_;
     f.markerCount = frozenMarkers_.size();
     if (f.active) {
         std::unique_lock lock(frozenSampleMutex_, std::try_to_lock);
@@ -209,6 +213,50 @@ void Controller::frozen_set_duration(double seconds) {
     publish_frozen_dolly_path();
 }
 
+void Controller::frozen_set_world_speed(double speed) {
+    if (!std::isfinite(speed) || !frozenStep_) return;
+    frozenWorldSpeed_ = 0.f;
+    for (const float known : ui::worldSpeeds)
+        if (known <= speed + 1e-4) frozenWorldSpeed_ = known;
+}
+
+// Called for every view of a film being made, on the title's thread. A new picture of the film
+// gets one step of the world, as long as the picture lasts times the speed; the views it takes to
+// settle get none, so the film is even however long each of its pictures takes to make. False:
+// this view must not be filmed, the world is on its way.
+bool Controller::world_stands_at(FrozenExport& job, uint64_t index) {
+    if (job.worldSpeed <= 0.f) return true;
+    // The title knows no shorter step. What is due and shorter waits for the next picture.
+    constexpr double shortest = 1. / 3000., longest = 1. / 30.;
+    // Views after the step until everything in the picture is where the step put it.
+    constexpr unsigned settles = 2;
+    if (job.steppedIndex != index) {
+        const double due = job.worldSpeed * job.secondsPerFrame * double(index) - job.worldGone;
+        if (due >= shortest - 1e-9) {
+            const float step = float(std::min(due, longest));
+            const auto answer = frozenStep_(step);
+            if (!answer) return false;
+            if (answer < 0) {
+                job.worldSpeed = 0.f;
+                log_host("ReplayEditor: the host refused a step of the frozen world; it stands for the rest of this film.");
+                return true;
+            }
+            job.worldGone += step;
+            job.stepWaits = true;
+        }
+        job.steppedIndex = index;
+        if (job.stepWaits) return false;
+    }
+    if (job.stepWaits) {
+        if (!frozenStep_(0.f)) return false;
+        job.stepWaits = false;
+        job.viewsSince = 0;
+    }
+    if (job.viewsSince >= settles) return true;
+    ++job.viewsSince;
+    return false;
+}
+
 void Controller::frozen_toggle_preview() {
     if (frozenPreviewing_.load()) {
         frozenPreviewing_.store(false);
@@ -291,6 +339,10 @@ bool Controller::export_frozen_dolly() {
     job->spline = model_.splineDefaults;
     job->start = 0.0;
     job->secondsPerFrame = double(settings.fpsDenominator) / settings.fpsNumerator;
+    job->worldSpeed = frozenStep_ ? frozenWorldSpeed_ : 0.f;
+    if (job->worldSpeed > 0.f)
+        log_host("ReplayEditor: the world goes on at " + std::to_string(std::lround(job->worldSpeed * 100)) +
+                 " % while this film is made.");
     const auto valid = [this, job, epoch = session_] {
         return epoch_ && epoch_() == epoch && generation_.load() == job->generation;
     };
@@ -337,6 +389,9 @@ bool Controller::dispatch_frozen_action(const ui::Command& cmd) {
         return true;
     case Action::frozenSetDuration:
         frozen_set_duration(cmd.value);
+        return true;
+    case Action::frozenSetWorldSpeed:
+        frozen_set_world_speed(cmd.value);
         return true;
     case Action::frozenSetSpeedScale:
         if (std::isfinite(cmd.value)) {
@@ -414,6 +469,15 @@ bool Controller::run_frozen_script_command(const CameraTestCommand& cmd, uint64_
         }
         detail = " status=" + model_.status;
         return false;
+    case CameraTestCommand::dolly_world:
+        frozen_set_world_speed(cmd.delta[0] / 100.);
+        detail = " percent=" + fmt(frozenWorldSpeed_ * 100) + " host=" + (frozenStep_ ? "1" : "0");
+        log_script("TEST dolly world" + detail);
+        return frozenStep_ && std::fabs(frozenWorldSpeed_ * 100 - cmd.delta[0]) < .01;
+    case CameraTestCommand::dolly_length:
+        frozen_set_duration(cmd.delta[0]);
+        detail = " seconds=" + fmt(frozenDurationSeconds_);
+        return true;
     case CameraTestCommand::dolly_export:
         if (export_frozen_dolly()) {
             detail = " markers=" + std::to_string(frozenMarkers_.size());

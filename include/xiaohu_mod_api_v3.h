@@ -35,6 +35,15 @@ typedef struct XiaohuModApiV3 {
     /* Call from on_pre_view before returning 1. Applies only to this edited frame. */
     void (*present_without_title_ui)(void);
 } XiaohuModApiV3;
+/* Optional executable export xiaohu_frozen_step_v1. Older hosts lack it: resolve by name.
+   While this mod holds the world still (set_clock(1, ..)), its clock goes on by one step of
+   `seconds` in the title's next tick, once, and stands again; people, cars, physics, hair and
+   clothes with it. 1/3000 to 1/30 of a second: the title knows no shorter step. 0 asks whether
+   the last one is through. Call it from a callback of the mod that holds the clock; asked from
+   on_pre_view, a step that is through is in the picture being made.
+   Returns 1 = noted, or none waits; 0 = one still waits, ask again; -1 = refused. The end of
+   the freeze takes back a step that still waits. */
+typedef int32_t (*XiaohuFrozenStep)(float seconds);
 #ifdef __cplusplus
 }
 #endif

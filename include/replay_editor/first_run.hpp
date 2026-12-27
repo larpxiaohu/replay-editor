@@ -3,6 +3,7 @@
 #include "replay/input.hpp"
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 
@@ -58,6 +59,10 @@ std::string fill(const char* text, Device, const replay::input::Bindings&);
 // The editor's messages are worded for its log. This is the same one for a
 // player, or no key when the message is plain enough already.
 Text plain_status(std::string_view status) noexcept;
+// The whole message as the player reads it: plain, in their language, with the names of files
+// put in. Empty when it says nothing a player needs.
+using Label = std::function<const char*(const char* key, const char* english)>;
+std::string spoken(std::string_view status, const Label&);
 
 // "Clip-<100 ns since 1970>-<process>-<n>.vclip" -> "26 Dec, 14:52:07" in
 // local time. Other names lose only their file ending.

@@ -731,7 +731,7 @@ void test_animations() {
     assert(!parse_anim_token("two words", h) && !parse_anim_token("0x0", h));
     size_t count = 0;
     const auto* presets = anim_presets(count);
-    for (size_t i = 0; i < count; ++i) assert(presets[i].candidateCount && presets[i].candidates[0].dict);
+    for (size_t i = 0; i < count; ++i) assert(presets[i].candidateCount && presets[i].candidates[0].dict && presets[i].candidates[0].clip);
 
     // 1. The list: nothing is asked before it is wanted; then only what is there can be pressed.
     init_fake_host();
@@ -746,7 +746,7 @@ void test_animations() {
     assert(cat.settled() && cat.dictionaries().size() == 3);
     const auto* wave = cat.find("wave");
     assert(wave && wave->availability == AnimAvailability::available);
-    assert(wave->dictHash == anim_hash("friends@frj@ig_1") && wave->clipHash == anim_hash("wave_a"));
+    assert(wave->dictHash == ready_made("wave").dict && wave->clipHash == ready_made("wave").clip);
     assert(wave->lengthSeconds == 2.5f && !wave->loop);
     assert(cat.find("handsup")->availability == AnimAvailability::missing); // group there, clip not
     assert(cat.find("dance")->availability == AnimAvailability::missing);

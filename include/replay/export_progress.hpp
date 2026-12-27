@@ -16,6 +16,7 @@ struct ProgressLabels {
     const char* elapsed = "Elapsed";
     const char* left = "Time left";
     const char* encoder = "Encoder";
+    const char* instead = nullptr; // written where the button would be
 };
 inline std::string progressClock(uint64_t ms) {
     const auto s = ms / 1000;
@@ -53,6 +54,7 @@ inline bool drawProgress(const Progress& p, const ProgressLabels& labels = {}) {
         return false;
     case Phase::Cancelled: ImGui::TextUnformatted(labels.cancelled); return false;
     }
+    if (labels.instead) { ImGui::TextDisabled("%s", labels.instead); return false; }
     return ImGui::Button(labels.cancel);
 }
 }

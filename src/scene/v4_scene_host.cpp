@@ -94,7 +94,7 @@ bool creatable_tracks_transform(const tracks::Transform& t) noexcept {
         const float len2 = t.axes[r][0] * t.axes[r][0] +
                            t.axes[r][1] * t.axes[r][1] +
                            t.axes[r][2] * t.axes[r][2];
-        if (!std::isfinite(len2) || len2 < 1e-4f || len2 > 1e4f) return false;
+        if (!std::isfinite(len2) || len2 <= 0.01f || len2 >= 100.0f) return false; // the host's own limits
     }
     return true;
 }
@@ -249,6 +249,33 @@ std::optional<tracks::VehicleWheelState> to_tracks_wheel_state(const XiaohuVehic
         out.spin_rad[w] = std::isfinite(src.spin_rad[w]) ? src.spin_rad[w] : 0.0f;
     }
     return out;
+}
+
+// How the wheels of a recorded vehicle were, as XIAOHU_PUPPET_POSE_WHEELS wants it.
+struct WheelsTold {
+    std::uint64_t bits{};
+    std::uint32_t flags{};
+};
+
+WheelsTold tell_wheels(const tracks::VehicleWheelState& w) noexcept {
+    WheelsTold told{};
+    if (!(w.wheel_flags & XIAOHU_WHEEL_HAS_STEER)) return told;
+    const std::size_t count = std::min<std::size_t>(w.wheel_count, tracks::VehicleWheelState::max_wheels);
+    // The wheel turned farthest is a front wheel. (Some are read back to front: near half a turn.)
+    float steer = 0.0f;
+    for (std::size_t i = 0; i < count; ++i)
+        if (std::fabs(w.steer_rad[i]) < 1.2f && std::fabs(w.steer_rad[i]) > std::fabs(steer)) steer = w.steer_rad[i];
+    told.flags = XIAOHU_PUPPET_POSE_WHEELS;
+    told.bits = static_cast<std::uint16_t>(static_cast<std::int16_t>(std::lround(steer * 10000.0f)));
+    if (!(w.wheel_flags & XIAOHU_WHEEL_SPIN_IS_RATE)) return told;
+    told.flags |= XIAOHU_PUPPET_POSE_WHEEL_RATES;
+    constexpr float pi = 3.1415926535897932385f;
+    for (std::size_t i = 0; i < std::min<std::size_t>(count, 4); ++i) {
+        const float rate = std::clamp((w.spin_rad[i] - pi) / XIAOHU_WHEEL_RATE_SCALE, -204.0f, 204.0f);
+        const auto tenths = static_cast<std::uint64_t>(static_cast<std::int64_t>(std::lround(rate * 10.0f)));
+        told.bits |= (tenths & 0xFFFu) << (16 + 12 * i);
+    }
+    return told;
 }
 
 std::uint32_t handle_from_stable(std::uint64_t stable_id) noexcept {
@@ -646,6 +673,18 @@ void SceneCaptureBuffer::clear() noexcept {
 // PuppetSummary
 // ---------------------------------------------------------------------------
 
+bool host_takes_bones(const std::vector<XiaohuBoneQts>& bones) noexcept {
+    std::size_t turned = 0;
+    for (const auto& b : bones) {
+        if (!finite_bone(b)) return false;
+        for (float v : b.trans) if (std::fabs(v) >= 1024.0f) return false;
+        for (float v : b.scale) if (std::fabs(v) >= 100.0f) return false;
+        const float n = b.quat[0] * b.quat[0] + b.quat[1] * b.quat[1] + b.quat[2] * b.quat[2] + b.quat[3] * b.quat[3];
+        turned += n >= 0.25f && n <= 4.0f;
+    }
+    return turned * 2 >= bones.size();
+}
+
 const char* puppet_failure_reason_str(PuppetFailureReason reason) noexcept {
     switch (reason) {
     case PuppetFailureReason::none: return "none";
@@ -825,7 +864,6 @@ bool V4CloneBackend::write_common(Ticket ticket, const tracks::Transform& xf,
     actor.transform = to_host_transform(xf);
     if (!qts_bones.empty() && qts_bones.size() <= 1025 &&
         api_ && (api_->scene_capabilities & XIAOHU_SCENE_POSE_OVERRIDE)) {
-        bool all_finite = true;
         actor.bones.resize(qts_bones.size());
         for (std::size_t i = 0; i < qts_bones.size(); ++i) {
             const auto& src = qts_bones[i];
@@ -844,12 +882,8 @@ bool V4CloneBackend::write_common(Ticket ticket, const tracks::Transform& xf,
             actor.bones[i].pad0 = 0.0f;
             std::copy_n(src.scale.begin(), 3, actor.bones[i].scale);
             actor.bones[i].pad1 = 0.0f;
-            if (!finite_bone(actor.bones[i])) {
-                all_finite = false;
-                break;
-            }
         }
-        if (!all_finite) actor.bones.clear();
+        if (!host_takes_bones(actor.bones)) actor.bones.clear();
     }
     staged_.push_back(std::move(actor));
     return true;
@@ -1405,6 +1439,12 @@ V4SceneHost::StepResult V4SceneHost::step_set(
         a.qts_bones = &c.qts_bones;
         a.appearance = &c.appearance;
         a.dist2 = dist2_pos(c.transform.position, focus);
+        // The title counts pigeons and fish among its people. On a busy pavement they are the
+        // nearest, and took six of the eight places from the passers-by.
+        if (c.entity_flags & XIAOHU_ENTITY_IS_ANIMAL) a.dist2 *= 9;
+        // Of whom only the place was recorded, stands and breathes and is moved along the pavement
+        // like a chess piece. Who has recorded movement comes first.
+        if (c.qts_bones.empty() && !c.parent_id) a.dist2 *= 4;
         a.staged = (c.entity_flags & XIAOHU_ENTITY_IS_PUPPET) != 0;
         return a;
     };
@@ -1541,6 +1581,11 @@ V4SceneHost::StepResult V4SceneHost::step_set(
         if (a.dist2 != b.dist2) return a.dist2 < b.dist2;
         return a.key.stable_id < b.key.stable_id;
     };
+    // Who is shown stays until somebody else is nearer by a fifth. Else two at the edge of the
+    // number, equally far, take turns: one goes and the other comes at every step of the camera.
+    for (auto* actors : {&other_peds, &other_vehs, &other_props})
+        for (auto& a : *actors)
+            if (interactive_puppets_.count(a.key)) a.dist2 *= .64;
     std::sort(other_peds.begin(), other_peds.end(), by_distance);
     std::sort(other_vehs.begin(), other_vehs.end(), by_distance);
     std::sort(other_props.begin(), other_props.end(), by_distance);
@@ -1800,7 +1845,6 @@ V4SceneHost::StepResult V4SceneHost::step_set(
         p.transform = to_host_transform(d.transform);
         if (send_bones && d.qts_bones && !d.qts_bones->empty() && d.qts_bones->size() <= 1025) {
             std::vector<XiaohuBoneQts> bones(d.qts_bones->size());
-            bool all_finite = true;
             for (std::size_t bi = 0; bi < d.qts_bones->size(); ++bi) {
                 const auto& src = (*d.qts_bones)[bi];
                 const float qlen = std::sqrt(src.quat[0]*src.quat[0] + src.quat[1]*src.quat[1] +
@@ -1818,12 +1862,8 @@ V4SceneHost::StepResult V4SceneHost::step_set(
                 bones[bi].pad0 = 0.0f;
                 std::copy_n(src.scale.begin(), 3, bones[bi].scale);
                 bones[bi].pad1 = 0.0f;
-                if (!finite_bone(bones[bi])) {
-                    all_finite = false;
-                    break;
-                }
             }
-            if (all_finite) {
+            if (host_takes_bones(bones)) {
                 p.bone_count = static_cast<std::uint32_t>(bones.size());
                 bone_storage.push_back(std::move(bones));
                 p.bones = bone_storage.back().data();
@@ -1877,6 +1917,11 @@ V4SceneHost::StepResult V4SceneHost::step_set(
         }
         if (bridged) pflags = it->second.held_flags;
         else if (p.bone_count) it->second.held_flags = pflags;
+        if (d.key.kind == XIAOHU_ACTOR_VEHICLE && !p.parent_puppet_id && d.wheel_state && d.wheel_state->has_value()) {
+            const WheelsTold told = tell_wheels(**d.wheel_state);
+            if (told.flags) p.parent_puppet_id = told.bits;
+            pflags |= told.flags;
+        }
         p.pose_flags = pflags;
         poses.push_back(p);
         pose_keys.push_back(d.key);
@@ -1911,7 +1956,8 @@ V4SceneHost::StepResult V4SceneHost::step_set(
             told_us = *film_told_us_ + units * unit_us;
         }
         for (std::size_t i = 0; i < shown; ++i)
-            if (poses[i].bone_count) poses[i].pose_flags |= step << XIAOHU_PUPPET_POSE_STEP_SHIFT;
+            if (poses[i].bone_count || (poses[i].pose_flags & XIAOHU_PUPPET_POSE_WHEEL_RATES))
+                poses[i].pose_flags |= step << XIAOHU_PUPPET_POSE_STEP_SHIFT;
         const std::int32_t apply_ok = api_->scene_apply_frame(
             lease_, ++interactive_serial_,
             poses.empty() ? nullptr : poses.data(),

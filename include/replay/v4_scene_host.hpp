@@ -92,6 +92,9 @@ enum class PuppetFailureReason : std::uint8_t {
 };
 
 const char* puppet_failure_reason_str(PuppetFailureReason reason) noexcept;
+// Whether the host takes these joints. It refuses the whole frame for one actor whose joints it
+// does not, and that ends the scene: such an actor is sent without joints instead.
+bool host_takes_bones(const std::vector<XiaohuBoneQts>& bones) noexcept;
 
 struct PuppetStatusEntry {
     std::uint64_t puppet_id{};

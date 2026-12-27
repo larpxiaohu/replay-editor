@@ -390,8 +390,8 @@ void EditorUi::filmLine(const Snapshot& s, Services& api, bool wide) {
         grabbed_ = clipUnder;
         grabbedMusic_ = songUnder;
         grabAt_ = under;
-        if (clipUnder) selectedSegment_ = clipUnder;
-        if (on == Grab::music || on == Grab::musicEnd) selectedMusic_ = int(songUnder);
+        if (clipUnder) { selectedSegment_ = clipUnder; musicChosen_ = false; }
+        if (on == Grab::music || on == Grab::musicEnd) { selectedMusic_ = int(songUnder); musicChosen_ = true; }
     }
     const bool held = grab_ != Grab::none && ImGui::IsItemActive();
     const bool let = grab_ != Grab::none && !held;
@@ -619,19 +619,35 @@ void EditorUi::filmLine(const Snapshot& s, Services& api, bool wide) {
     if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows | ImGuiFocusedFlags_NoPopupHierarchy) &&
         !ImGui::GetIO().WantTextInput && !ImGui::IsAnyItemActive()) {
         const auto key = [&](ImGuiKey k) { return ImGui::IsKeyPressed(k, false); };
+        const bool held = ImGui::GetIO().KeyCtrl || ImGui::GetIO().KeyAlt;
         c = {Action::seekFilm, 0, 0, film.seconds, {}, s.activeProject, 0};
-        if (key(ImGuiKey_S)) { c.action = Action::splitFilm; api.submit(c); }
-        else if (key(ImGuiKey_M)) {
+        if (ImGui::GetIO().KeyCtrl && key(ImGuiKey_S)) { c.action = Action::saveProject; c.value = 0; api.submit(c); } // no cut
+        else if (!held && key(ImGuiKey_S)) { c.action = Action::splitFilm; api.submit(c); }
+        else if (!held && key(ImGuiKey_M)) {
             const bool there = std::any_of(film.marks.begin(), film.marks.end(), [&](double m) { return std::abs(m - film.seconds) < .06; });
             c.action = there ? Action::removeMark : Action::addMark;
             api.submit(c);
         } else if (ImGui::GetIO().KeyCtrl && key(ImGuiKey_Z) && film.canUndo) { c.action = Action::undoFilm; api.submit(c); }
         else if (ImGui::GetIO().KeyCtrl && key(ImGuiKey_Y) && film.canRedo) { c.action = Action::redoFilm; api.submit(c); }
-        else if (key(ImGuiKey_Delete) && selectedSegment_) { c.action = Action::removeSegment; c.segment = selectedSegment_; c.value = 0; api.submit(c); }
+        else if (key(ImGuiKey_Delete) && musicChosen_ && selectedMusic_ >= 0 && selectedMusic_ < int(film.music.size())) {
+            c.action = Action::removeMusic; c.choice = selectedMusic_; c.value = 0; api.submit(c); musicChosen_ = false;
+        } else if (key(ImGuiKey_Delete) && selectedSegment_ && !musicChosen_) { c.action = Action::removeSegment; c.segment = selectedSegment_; c.value = 0; api.submit(c); }
         else if (key(ImGuiKey_Home)) { c.value = 0; api.submit(c); }
         else if (key(ImGuiKey_End)) { c.value = film.length; api.submit(c); }
     }
     ImGui::EndChild();
+    {   // The same for the pad and the arrow keys: without it only a mouse could choose where to cut.
+        const double zero = 0, all = whole; // as long as the line above, so that knob and play head stand over each other
+        double at = linePulled_ ? linePull_ : film.seconds;
+        const bool moved = xh::line_slider(t("ui.playhead", "Playhead"), ImGuiDataType_Double, &at, &zero, &all, "%.2f s", ImGuiSliderFlags_AlwaysClamp);
+        const bool done = ImGui::IsItemDeactivatedAfterEdit();
+        linePulled_ = ImGui::IsItemActive();
+        linePull_ = at = std::min(at, film.length);
+        if (done || (moved && ImGui::GetTime() - lineSent_ > .12)) {
+            api.submit({Action::seekFilm, 0, 0, at, {}, s.activeProject, 0});
+            lineSent_ = ImGui::GetTime();
+        }
+    }
     if (wide) return;
     ImGui::PushStyleColor(ImGuiCol_Text, xh::quiet);
     ImGui::TextWrapped("%s", t("film.hint", "Pull the ends of a clip to trim it, its middle to move it. Ctrl + wheel zooms."));
@@ -674,7 +690,7 @@ void EditorUi::filmClip(const Snapshot& s, Services& api, bool wide) {
         if (xh::BeginCombo("##which", line(*it).c_str(), ImGui::GetContentRegionAvail().x)) {
             for (const auto& g : s.segments) {
                 pushStableId(g.id);
-                if (ImGui::Selectable("##choose", g.id == selectedSegment_)) selectedSegment_ = g.id;
+                if (ImGui::Selectable("##choose", g.id == selectedSegment_)) { selectedSegment_ = g.id; musicChosen_ = false; }
                 xh::over_selectable(line(g).c_str());
                 ImGui::PopID();
             }
@@ -691,7 +707,7 @@ void EditorUi::filmClip(const Snapshot& s, Services& api, bool wide) {
         if (badge.size() > 2 && badge.front() == '[' && badge.back() == ']') badge = badge.substr(1, badge.size() - 2); // it has a frame of its own
         const auto line = std::to_string(&item - s.segments.data() + 1) + "   " + first_run::clip_title(item.name);
         if (xh::row("##segment", item.id == selectedSegment_, line.c_str(), duration, badge.c_str(),
-                    item.useSceneReplay ? xh::amberLight : xh::quiet)) selectedSegment_ = item.id;
+                    item.useSceneReplay ? xh::amberLight : xh::quiet)) { selectedSegment_ = item.id; musicChosen_ = false; }
         ImGui::PopID();
     }
     ImGui::PopID();
@@ -747,7 +763,13 @@ void EditorUi::filmClip(const Snapshot& s, Services& api, bool wide) {
     if (it + 1 != s.segments.end()) joins(t("film.to_next", "To the next clip"), it->joinNext, it->joinSeconds, it->id, -1, !it->useSceneReplay && !(it + 1)->useSceneReplay);
     else joins(t("film.ending", "End of the film"), s.film.endJoin, s.film.endSeconds, 0, 1, false);
     // A title at the line.
-    if (s.activeSegment && xh::TreeNode(t("film.title", "Title at the line"))) {
+    if (xh::TreeNode(t("film.title", "Title at the line"))) {
+        // A project just opened has no clip open yet: the one under the line is needed here.
+        if (!s.activeSegment && ImGui::GetTime() - lineSent_ > 1) {
+            api.submit({Action::seekFilm, 0, 0, s.film.seconds, {}, s.activeProject, 0});
+            lineSent_ = ImGui::GetTime();
+        }
+        ImGui::BeginDisabled(!s.activeSegment);
         xh::InputText(t("film.title_text", "Text"), titleText_, sizeof(titleText_));
         xh::SliderFloat(t("film.join.length", "Seconds"), &cueLength_, .3f, 10.f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
         const char* places[] = {t("film.title_low", "Below, left"), t("film.title_middle", "In the middle, large"), t("film.title_top", "Above, in the middle")};
@@ -782,6 +804,7 @@ void EditorUi::filmClip(const Snapshot& s, Services& api, bool wide) {
             ImGui::TextUnformatted(s.cues[i].text.c_str());
             ImGui::PopID();
         }
+        ImGui::EndDisabled();
         ImGui::TreePop();
     }
     ImGui::PopID();
@@ -809,8 +832,9 @@ void EditorUi::filmMusic(const Snapshot& s, Services& api, bool wide) {
         if (m.listening) std::snprintf(beat, sizeof(beat), "%s", t("film.listening", "Looking for the beat..."));
         else if (m.bpm > 0) std::snprintf(beat, sizeof(beat), "%.1f %s", m.bpm, t("film.bpm", "beats a minute"));
         else std::snprintf(beat, sizeof(beat), "%s", t("film.no_beat", "No clear beat"));
-        if (xh::row("##song", int(i) == selectedMusic_, leaf_of(m.file).c_str(), m.error.empty() ? beat : m.error.c_str(), nullptr, 0,
-                    m.error.empty() ? paper : xh::warn)) selectedMusic_ = int(i);
+        if (xh::row("##song", int(i) == selectedMusic_, leaf_of(m.file).c_str(), m.error.empty() ? beat : t("scene.failed", "failed"), nullptr, 0,
+                    m.error.empty() ? paper : xh::warn)) { selectedMusic_ = int(i); musicChosen_ = true; }
+        if (!m.error.empty()) xh::say(xh::warn, "%s", sayStatus(api, m.error).c_str());
         ImGui::PopID();
     }
     if (selectedMusic_ >= 0) {

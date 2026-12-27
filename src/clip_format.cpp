@@ -228,6 +228,12 @@ bool load_file(const std::filesystem::path& path, T& value, std::size_t limit, s
     Bytes bytes;
     return checked(error, [&]{
         std::ifstream f(path, std::ios::binary | std::ios::ate);
+        // A file that was just saved is held for a moment by its last step, or by a virus scanner.
+        for (int tries = 0; !f && tries < 15 && std::filesystem::is_regular_file(path); ++tries) {
+            Sleep(20);
+            f.clear();
+            f.open(path, std::ios::binary | std::ios::ate);
+        }
         require(bool(f), "cannot open file");
         const std::streamoff size = f.tellg();
         require(size >= 0 && static_cast<std::uint64_t>(size) <= limit, "invalid file size");

@@ -576,6 +576,18 @@ bool upsert_weather_entry(std::vector<WeatherEntry>& weathers, const WeatherEntr
     return true;
 }
 
+// The live street is looked through thirty times a second, and nearly everything in it is on the
+// shelf already: only what is new is given a name.
+static bool on_shelf(std::vector<CastModelEntry>& cast, std::uint32_t kind, std::uint64_t model,
+                     std::uint32_t outfit = 0) {
+    for (auto& e : cast) {
+        if (e.modelHash != model || e.kind != kind || e.clonePlayer) continue;
+        if (!e.defaultOutfit) e.defaultOutfit = outfit;
+        return true;
+    }
+    return false;
+}
+
 void collect_catalog_from_frame(const tracks::Frame& frame,
                                 const std::string& source,
                                 std::vector<CastModelEntry>& cast,
@@ -583,7 +595,7 @@ void collect_catalog_from_frame(const tracks::Frame& frame,
     ensure_default_cast(cast);
     if (frame.characters) {
         for (const auto& c : *frame.characters) {
-            if (c.model_hash == 0) continue;
+            if (c.model_hash == 0 || on_shelf(cast, XIAOHU_ACTOR_PED, c.model_hash, c.outfit.value_or(0))) continue;
             CastModelEntry e{};
             e.kind = XIAOHU_ACTOR_PED;
             e.modelHash = c.model_hash;
@@ -598,7 +610,7 @@ void collect_catalog_from_frame(const tracks::Frame& frame,
     }
     if (frame.vehicles) {
         for (const auto& v : *frame.vehicles) {
-            if (v.model_hash == 0) continue;
+            if (v.model_hash == 0 || on_shelf(cast, XIAOHU_ACTOR_VEHICLE, v.model_hash)) continue;
             CastModelEntry e{};
             e.kind = XIAOHU_ACTOR_VEHICLE;
             e.modelHash = v.model_hash;
@@ -611,7 +623,8 @@ void collect_catalog_from_frame(const tracks::Frame& frame,
     }
     if (frame.props) {
         for (const auto& p : *frame.props) {
-            if (p.model_hash == 0 || tracks::at_recorded_camera(frame, p)) continue;
+            if (p.model_hash == 0 || on_shelf(cast, XIAOHU_ACTOR_PROP, p.model_hash) ||
+                tracks::at_recorded_camera(frame, p)) continue;
             CastModelEntry e{};
             e.kind = XIAOHU_ACTOR_PROP;
             e.modelHash = p.model_hash;

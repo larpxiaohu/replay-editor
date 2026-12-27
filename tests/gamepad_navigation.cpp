@@ -361,8 +361,9 @@ int main() {
         };
         for (unsigned i = 0; i < 20 && !in("##line"); ++i) tap(0x80); // and on into the time line's panel
         assert(in("##line"));
-        for (unsigned i = 0; i < 3 && !focusIs("Play the whole film") && !focusIs("Zoom") && !focusIs("Cut here"); ++i) tap(0x40);
-        assert(walk("Cut here", 0x100, 10)); // along its tools, both ways
+        // Along its tools, both ways. Down may arrive at any of them, the round Play at the left, too.
+        assert(walk("Play from here", 0x100, 10));
+        assert(walk("Cut here", 0x200, 10));
         tap(4);
         assert(log.last == Action::splitFilm);
         assert(walk("Add music...", 0x200, 12));

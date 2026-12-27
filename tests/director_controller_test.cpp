@@ -5,6 +5,7 @@ extern "C" __declspec(dllexport) const XiaohuModApi* xiaohu_get_mod_api(uint32_t
 extern "C" __declspec(dllexport) uint64_t xiaohu_local_recording_epoch_v1();
 
 #include "controller/controller.hpp"
+#include "replay/freecam/flight_input.hpp"
 #include "controller/recording_modules.hpp"
 #include "replay/director.hpp"
 #include "replay/entity_tracks.hpp"
@@ -16,6 +17,7 @@ extern "C" __declspec(dllexport) uint64_t xiaohu_local_recording_epoch_v1();
 #include <algorithm>
 #include <atomic>
 #include <cassert>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -489,6 +491,9 @@ void test_full_director_workflow() {
         for (int i = 0; i < 95; ++i) screen.tick();
     }
 
+    if (!g_host.hasLog("TEST clip_open_latest ok"))
+        for (const auto& line : g_host.logs)
+            if (line.rfind("TEST ", 0) == 0) std::cerr << line << std::endl;
     assert(g_host.hasLog("TEST record_start ok"));
     assert(g_host.hasLog("TEST record_stop ok"));
     assert(g_host.hasLog("TEST clip_open_latest ok"));
@@ -626,7 +631,9 @@ void test_animations() {
     const fs::path root = fs::temp_directory_path() / L"replay_director_ctrl_anims";
     std::error_code ec;
     fs::remove_all(root, ec);
-    set_test_script(
+    char waveGroup[16];
+    std::snprintf(waveGroup, sizeof(waveGroup), "0x%08x", ready_made("wave").dict);
+    set_test_script((std::string(
         "f3 director new AnimTake; "
         "f4 director cast player pos=-2395,-5664,4.7; "
         "f5 director rehearse; "
@@ -636,11 +643,11 @@ void test_animations() {
         "f14 director anim 1 dance; "
         "f16 director anim 1 any; "
         "f18 director anim 1 odd@group/nothing refuse=1; "
-        "f20 director anim 1 friends@frj@ig_1/wave_b; "
+        "f20 director anim 1 ") + waveGroup + "/wave_b; "
         "f22 director save AnimTake; "
         "f24 director anim 1 stop; "
         "f26 director teardown; "
-        "f28 director load AnimTake");
+        "f28 director load AnimTake"));
     {
         auto mods = std::make_unique<controller::RecordingModules>(root / "clips", xiaohu_local_recording_epoch_v1);
         controller::Controller ctrl(std::move(mods), xiaohu_local_recording_epoch_v1, root);
@@ -698,10 +705,19 @@ void test_epoch_loss() {
         assert(g_host.activeLease == 0);
         assert(g_host.livePuppets() == 0);
     }
+    fs::remove_all(root, ec);
+}
 
-    // While a scene is on the game cannot save: closing the editor ends it, and lets a take go
-    // on to its end first.
+// While a scene is on the game cannot save: closing the editor ends it, and lets a take go
+// on to its end first. A run of its own: the overlay is registered once in a process.
+void test_close_editor() {
+    init_host();
     g_host.reset();
+
+    const fs::path root = fs::temp_directory_path() / L"replay_director_ctrl_close";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+
     set_test_script("f3 director cast player; f5 director rehearse");
     {
         auto mods = std::make_unique<controller::RecordingModules>(root / "clips", xiaohu_local_recording_epoch_v1);
@@ -727,6 +743,70 @@ void test_epoch_loss() {
         ctrl.submit({replay_editor::ui::Action::closeEditor});
         for (int i = 0; i < 4; ++i) screen.tick();
         assert(g_host.activeLease == 0 && g_host.livePuppets() == 0);
+    }
+    fs::remove_all(root, ec);
+}
+
+// Flying in the Director's scene with the pad alone: A puts the chosen actor before the camera,
+// View by itself brings the window back. M does the same as A.
+void test_director_flight() {
+    init_host();
+    g_host.reset();
+    const fs::path root = fs::temp_directory_path() / L"replay_director_ctrl_flight";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    set_test_script("f3 director cast player; f5 director rehearse");
+    {
+        auto mods = std::make_unique<controller::RecordingModules>(root / "clips", xiaohu_local_recording_epoch_v1);
+        controller::Controller ctrl(std::move(mods), xiaohu_local_recording_epoch_v1, root);
+        assert(ctrl.attach(g_host.api1));
+        WarpScreen screen;
+        for (int i = 0; i < 12; ++i) screen.tick();
+        assert(g_host.activeLease != 0);
+        const auto where = [] {
+            assert(!g_host.applied.empty() && !g_host.applied.back().poses.empty());
+            const auto& t = g_host.applied.back().poses.front().transform;
+            return std::array<float, 3>{t.pos[0], t.pos[1], t.pos[2]};
+        };
+        const auto apart = [](const std::array<float, 3>& a, const std::array<float, 3>& b) {
+            return std::hypot(a[0] - b[0], a[1] - b[1]);
+        };
+        const auto key = [](unsigned vk, bool down) {
+            XiaohuInput ev{1, down ? unsigned(WM_KEYDOWN) : unsigned(WM_KEYUP), 0, vk, 0, nullptr};
+            return g_host.inputCb(&ev);
+        };
+        const auto windowOpen = [&] { const bool open = key('X', true) == 2; key('X', false); return open; };
+        XiaohuPad pad{};
+        const auto buttons = [&](uint32_t mask, float forward = 0) {
+            pad.buttons = mask;
+            pad.left_y = forward;
+            XiaohuInput ev{2, 0, 0, 0, 0, &pad};
+            g_host.inputCb(&ev);
+            if (forward) Sleep(8); // the flight goes by the clock
+            screen.tick();
+        };
+        ctrl.submit({replay_editor::ui::Action::toggleFreecam});
+        for (int i = 0; i < 4; ++i) screen.tick();
+        assert(!windowOpen());
+        buttons(0);
+        const auto first = where();
+        for (int i = 0; i < 60; ++i) buttons(0, 1.f); // away from where the actor was cast
+        for (int i = 0; i < 20; ++i) buttons(0);
+        assert(apart(first, where()) < .01f);
+        buttons(freecam::kPadA); buttons(0);
+        for (int i = 0; i < 4; ++i) screen.tick();
+        const auto placed = where();
+        assert(apart(first, placed) > .2f);
+        for (int i = 0; i < 60; ++i) buttons(0, 1.f); // fly on
+        for (int i = 0; i < 20; ++i) buttons(0);
+        assert(apart(placed, where()) < .01f);
+        key('M', true); screen.tick(); key('M', false);
+        for (int i = 0; i < 4; ++i) screen.tick();
+        assert(apart(placed, where()) > .2f);
+        assert(!windowOpen());
+        buttons(0); buttons(freecam::kPadBack); buttons(0);
+        for (int i = 0; i < 6; ++i) screen.tick();
+        assert(windowOpen() && g_host.activeLease != 0);
     }
     fs::remove_all(root, ec);
 }
@@ -906,6 +986,10 @@ int main(int argc, char** argv) {
     const std::string mode = (argc > 1) ? std::string(argv[1]) : std::string("full");
     if (mode == "epoch-loss") {
         test_epoch_loss();
+    } else if (mode == "close-editor") {
+        test_close_editor();
+    } else if (mode == "flight") {
+        test_director_flight();
     } else if (mode == "anims") {
         test_animations();
     } else if (mode == "no-host") {
